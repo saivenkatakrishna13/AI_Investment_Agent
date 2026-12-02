@@ -1,8 +1,13 @@
 import React from 'react';
 
-const DashboardSkeleton = () => {
+const DashboardSkeleton = ({ message }) => {
   return (
     <div className="animate-pulse space-y-6">
+      {message && (
+        <p className="text-xs font-medium text-slate-500 dark:text-slate-400 text-center">
+          {message}
+        </p>
+      )}
       {/* Ticker & Hero Skeleton */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-2 border-b border-slate-200 dark:border-slate-800/80">
         <div className="space-y-2">

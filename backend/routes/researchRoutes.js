@@ -42,10 +42,14 @@ router.get('/search', async (req, res) => {
 });
 
 router.post('/research', async (req, res) => {
-  const { company } = req.body;
+  const { company } = req.body || {};
 
-  if (!company || !company.trim()) {
+  if (typeof company !== 'string' || !company.trim()) {
     return res.status(400).json({ error: 'Company name or ticker is required' });
+  }
+
+  if (company.trim().length > 60) {
+    return res.status(400).json({ error: 'Company name or ticker is too long (max 60 characters)' });
   }
 
   try {
@@ -260,8 +264,27 @@ router.post('/research', async (req, res) => {
       historicalStatus
     };
 
-    console.log(`Sending real data for ${ticker} to NVIDIA NIM (${process.env.NVIDIA_MODEL || 'meta/llama-3.2-11b-vision-instruct'})...`);
-    const analysis = await nvidiaService.analyzeCompany(combinedData);
+    console.log(`Sending real data for ${ticker} to NVIDIA NIM (${process.env.NVIDIA_MODEL || 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning'})...`);
+    let analysis;
+    try {
+      analysis = await nvidiaService.analyzeCompany(combinedData);
+    } catch (aiError) {
+      // Graceful degradation: a missing key / rate limit / outage in the AI layer
+      // must not throw away the market data we already fetched.
+      console.error('NVIDIA NIM analysis error:', aiError.message);
+      analysis = {
+        decision: 'WATCHLIST',
+        confidence: 0,
+        summary: `AI analysis is temporarily unavailable (${aiError.message}). The fundamental and market data above were retrieved successfully.`,
+        keyReasons: [],
+        risks: ['AI-generated risk assessment is unavailable for this request.'],
+        newsSummary: finalNews.length > 0
+          ? 'News headlines were retrieved, but the AI sentiment summary is unavailable right now.'
+          : 'No news data available for this ticker.',
+        finalVerdict: 'Unable to generate an AI verdict right now. Review the raw metrics and try again shortly.',
+        provider: 'unavailable'
+      };
+    }
 
     // 6. Return Structured Unified Response
     res.json({

@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertTriangle, Sparkles, CheckCircle2, ShieldAlert, TrendingUp, MessageSquare } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ShieldAlert, TrendingUp, MessageSquare } from 'lucide-react';
 
 const AIAnalysis = ({ analysis }) => {
   if (!analysis) return null;

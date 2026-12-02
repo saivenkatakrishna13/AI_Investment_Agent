@@ -5,33 +5,114 @@ const dotenv = require('dotenv');
 // Load environment variables
 dotenv.config();
 
-// Prevent local proxy/VPN SSL inspection certificates from failing outbound financial API requests
-if (process.env.NODE_TLS_REJECT_UNAUTHORIZED === undefined) {
+// HELD IN DEBUG ONLY: local proxy/VPN TLS inspection workaround.
+// Disabled by default; enable with ALLOW_INSECURE_TLS=true for local development only.
+if (process.env.ALLOW_INSECURE_TLS === 'true') {
   process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+  console.warn('[security] ALLOW_INSECURE_TLS=true: outbound TLS certificate validation is DISABLED. Do not use in production.');
 }
+
+const researchRoutes = require('./routes/researchRoutes');
 
 const app = express();
-const port = process.env.PORT || 5000;
+const port = Number(process.env.PORT) || 5000;
+const host = process.env.HOST || '0.0.0.0';
 
-// Middleware
-app.use(cors());
-app.use(express.json());
+// --- CORS -------------------------------------------------------------------
+// Allowed browser origins come from CORS_ORIGIN (comma separated), e.g.
+//   CORS_ORIGIN=https://my-app.vercel.app,https://my-app-git-main.vercel.app
+// Local dev origins are always allowed so `npm run dev` / `npm run preview` work.
+const devOrigins = [
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+  'http://localhost:4173',
+  'http://127.0.0.1:4173'
+];
+
+const configuredOrigins = (process.env.CORS_ORIGIN || '')
+  .split(',')
+  .map((origin) => origin.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
+
+const allowedOrigins = [...new Set([...configuredOrigins, ...devOrigins])];
+
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+
+app.use(
+  cors({
+    origin(origin, callback) {
+      // No Origin header: curl, server-to-server, same-origin navigations.
+      if (!origin) return callback(null, true);
+      const normalized = origin.replace(/\/+$/, '');
+      if (allowedOrigins.includes(normalized)) return callback(null, true);
+      // Reject by omitting CORS headers instead of throwing a 500.
+      return callback(null, false);
+    },
+    methods: ['GET', 'POST', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Accept'],
+    maxAge: 86400
+  })
+);
+
+app.use(express.json({ limit: '100kb' }));
 
 // Routes
-const researchRoutes = require('./routes/researchRoutes');
 app.use('/api', researchRoutes);
 
-// Health check endpoint
+// Health check endpoint (used by Render health checks and the frontend)
 app.get('/health', (req, res) => {
-  res.json({ status: 'ok', message: 'Server is running' });
+  res.status(200).json({
+    status: 'ok',
+    message: 'Server is running',
+    uptime: Math.round(process.uptime())
+  });
 });
 
-// Start the server (only if not in Vercel production environment)
-if (process.env.NODE_ENV !== 'production') {
-  app.listen(port, () => {
-    console.log(`Server is running on port ${port}`);
+// 404 for unknown API routes
+app.use('/api', (req, res) => {
+  res.status(404).json({ error: 'Not found' });
+});
+
+// Centralized error handler: never leak stack traces to clients.
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  const status = err.type === 'entity.parse.failed' ? 400 : err.status || 500;
+  if (status >= 500) {
+    console.error('Unhandled server error:', err);
+  } else {
+    console.warn(`Bad request (${status}) on ${req.method} ${req.originalUrl}: ${err.message}`);
+  }
+  res.status(status).json({
+    error: status === 400 ? 'Invalid request body' : 'Internal server error'
   });
+});
+
+// Warn (do not crash) about missing configuration at boot.
+const requiredEnvVars = ['NVIDIA_API_KEY', 'FINNHUB_API_KEY', 'ALPHA_VANTAGE_API_KEY', 'NEWS_API_KEY'];
+const missingEnvVars = requiredEnvVars.filter((name) => !process.env[name]);
+if (missingEnvVars.length > 0) {
+  console.warn(`[config] Missing environment variables: ${missingEnvVars.join(', ')}. Related endpoints will degrade gracefully.`);
 }
 
-// Export for Vercel Serverless
+// Render (and any host) requires listening on process.env.PORT on 0.0.0.0.
+const server = app.listen(port, host, () => {
+  console.log(`Server is running on http://${host}:${port}`);
+  console.log(`CORS allowed origins: ${allowedOrigins.join(', ')}`);
+});
+
+// Graceful shutdown so Render restarts/deploys don't leave sockets hanging.
+const shutdown = (signal) => {
+  console.log(`${signal} received, closing server...`);
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 10000).unref();
+};
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
+
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled promise rejection:', reason);
+});
+
+// Export for tests / serverless reuse
 module.exports = app;

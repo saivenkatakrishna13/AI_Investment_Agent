@@ -74,6 +74,13 @@ web_modules/
 
 # dotenv environment variables file
 .env
+.env.*
+!.env.example
+backend/.env copy
+
+# Deployment platform
+.vercel
+
 .env.test
 .env.production
 .env.local

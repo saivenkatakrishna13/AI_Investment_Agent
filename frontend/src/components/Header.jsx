@@ -2,6 +2,9 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Search, Sparkles, Sun, Moon, ArrowRight, Loader2 } from 'lucide-react';
 import axios from 'axios';
 
+// Configurable API origin: VITE_API_URL in production, localhost fallback in dev.
+const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:5002').replace(/\/+$/, '');
+
 const Header = ({ query, setQuery, handleSearch, loading, theme, toggleTheme }) => {
   const [suggestions, setSuggestions] = useState([]);
   const [isSearchingSuggestions, setIsSearchingSuggestions] = useState(false);
@@ -36,8 +39,10 @@ const Header = ({ query, setQuery, handleSearch, loading, theme, toggleTheme }) 
     debounceTimerRef.current = setTimeout(async () => {
       setIsSearchingSuggestions(true);
       try {
-        const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:5002';
-        const res = await axios.get(`${API_BASE}/api/search?q=${encodeURIComponent(query.trim())}`);
+        const res = await axios.get(`${API_BASE}/api/search`, {
+          params: { q: query.trim() },
+          timeout: 15000
+        });
         if (Array.isArray(res.data) && res.data.length > 0) {
           setSuggestions(res.data);
           setIsDropdownOpen(true);
@@ -45,7 +50,7 @@ const Header = ({ query, setQuery, handleSearch, loading, theme, toggleTheme }) 
           setSuggestions([]);
           setIsDropdownOpen(false);
         }
-      } catch (err) {
+      } catch {
         setSuggestions([]);
       } finally {
         setIsSearchingSuggestions(false);

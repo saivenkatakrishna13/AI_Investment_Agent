@@ -3,15 +3,44 @@ const axios = require('axios');
 /**
  * Service to generate investment analysis using NVIDIA NIM
  * Endpoint: https://integrate.api.nvidia.com/v1/chat/completions
- * Default Model: meta/llama-3.2-11b-vision-instruct
+ *
+ * NOTE: the default model is overridable via NVIDIA_MODEL. Models are retired
+ * periodically (an EOL model returns HTTP 410), so keep this configurable and
+ * never hardcode a key.
  */
+const DEFAULT_MODEL = 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning';
+
+// Reasoning-style models may return text in message.reasoning_content with a
+// null message.content when they hit the token cap; accept either.
+const extractContent = (choice) => {
+  const message = choice?.message || {};
+  if (typeof message.content === 'string' && message.content.trim()) return message.content;
+  if (typeof message.reasoning_content === 'string' && message.reasoning_content.trim()) return message.reasoning_content;
+  return '';
+};
+
+const normalizeDecision = (value) => {
+  const raw = String(value || '').toUpperCase();
+  if (raw.includes('INVEST') || raw.includes('BUY')) return 'INVEST';
+  if (raw.includes('PASS') || raw.includes('SELL') || raw.includes('AVOID')) return 'PASS';
+  return 'WATCHLIST';
+};
+
+// Accept 0-1 or 0-100 confidence from the model, always return 0-100.
+const normalizeConfidence = (value) => {
+  const num = typeof value === 'number' ? value : parseFloat(value);
+  if (!Number.isFinite(num) || num < 0) return 75;
+  const percent = num <= 1 ? num * 100 : num;
+  return Math.round(Math.min(100, Math.max(0, percent)));
+};
+
 const analyzeCompany = async (data) => {
   const apiKey = process.env.NVIDIA_API_KEY;
   if (!apiKey || !apiKey.trim()) {
     throw new Error('NVIDIA API key is missing. Please set NVIDIA_API_KEY in your backend/.env file.');
   }
 
-  const model = process.env.NVIDIA_MODEL || 'meta/llama-3.2-11b-vision-instruct';
+  const model = process.env.NVIDIA_MODEL || DEFAULT_MODEL;
 
   const prompt = `You are an expert investment research analyst.
 Analyze the company using the provided structured context data (company fundamentals and recent news).
@@ -63,7 +92,7 @@ ${JSON.stringify(data, null, 2)}`;
       }
     );
 
-    const rawContent = response.data?.choices?.[0]?.message?.content || '';
+    const rawContent = extractContent(response.data?.choices?.[0]);
     if (!rawContent) {
       throw new Error('Empty response received from NVIDIA NIM API');
     }
@@ -89,8 +118,8 @@ ${JSON.stringify(data, null, 2)}`;
     }
 
     return {
-      decision: parsed.decision || 'WATCHLIST',
-      confidence: typeof parsed.confidence === 'number' ? parsed.confidence : 75,
+      decision: normalizeDecision(parsed.decision),
+      confidence: normalizeConfidence(parsed.confidence),
       summary: parsed.summary || 'Summary unavailable.',
       keyReasons: Array.isArray(parsed.keyReasons) ? parsed.keyReasons : [],
       risks: Array.isArray(parsed.risks) ? parsed.risks : [],
@@ -169,7 +198,7 @@ const translateJapaneseNews = async (articles) => {
     return articles;
   }
 
-  const model = process.env.NVIDIA_MODEL || 'meta/llama-3.2-11b-vision-instruct';
+  const model = process.env.NVIDIA_MODEL || DEFAULT_MODEL;
 
   const prompt = `You are a professional financial news translator.
 Translate the following Japanese news headlines and descriptions into clear, natural, professional English.
@@ -211,11 +240,13 @@ ${JSON.stringify(toTranslate, null, 2)}`;
           'Authorization': `Bearer ${apiKey.trim()}`,
           'Content-Type': 'application/json'
         },
-        timeout: 30000
+        // Translation is a nice-to-have: fail fast so it never delays the
+        // main analysis request on a slow free-tier model.
+        timeout: 12000
       }
     );
 
-    const rawContent = response.data?.choices?.[0]?.message?.content || '';
+    const rawContent = extractContent(response.data?.choices?.[0]);
     if (!rawContent) {
       console.warn('Empty translation response from NVIDIA NIM');
       return articles;

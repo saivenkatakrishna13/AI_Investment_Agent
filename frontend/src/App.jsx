@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
-import { Sparkles, TrendingUp, ArrowUpRight, AlertCircle, RefreshCw } from 'lucide-react';
+import { Sparkles, ArrowUpRight, AlertCircle, RefreshCw } from 'lucide-react';
 import Header from './components/Header';
 import MetricCards from './components/MetricCards';
 import PriceChart from './components/PriceChart';
@@ -9,11 +9,21 @@ import NewsFeed from './components/NewsFeed';
 import DashboardSkeleton from './components/DashboardSkeleton';
 import ErrorBoundary from './components/ErrorBoundary';
 
+// Configurable API origin: VITE_API_URL in production, localhost fallback in dev.
+const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:5002').replace(/\/+$/, '');
+const REQUEST_TIMEOUT_MS = 90000;
+const MAX_ATTEMPTS = 3;
+
+// Render's free tier sleeps when idle: retry cold-start failures instead of failing fast.
+const isRetryable = (err) =>
+  !err.response || [502, 503, 504].includes(err.response.status) || err.code === 'ECONNABORTED';
+
 function App() {
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [result, setResult] = useState(null);
+  const [statusMessage, setStatusMessage] = useState(null);
 
   // Theme Management (Dark by default, persisted in localStorage)
   const [theme, setTheme] = useState(() => {
@@ -41,12 +51,34 @@ function App() {
     setLoading(true);
     setError(null);
     setResult(null);
+    setStatusMessage(null);
 
     try {
-      const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:5002';
-      const response = await axios.post(`${API_BASE}/api/research`, {
-        company: targetSymbol
-      });
+      let response = null;
+      let lastError = null;
+
+      for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+        try {
+          response = await axios.post(
+            `${API_BASE}/api/research`,
+            { company: targetSymbol },
+            { timeout: REQUEST_TIMEOUT_MS }
+          );
+          break;
+        } catch (err) {
+          lastError = err;
+          if (!isRetryable(err) || attempt === MAX_ATTEMPTS) break;
+          setStatusMessage(
+            attempt === 1
+              ? 'Waking up the analysis server (free-tier cold start) — this can take up to a minute…'
+              : `Still connecting… retry ${attempt + 1} of ${MAX_ATTEMPTS}.`
+          );
+          await new Promise((resolve) => setTimeout(resolve, attempt * 3000));
+        }
+      }
+
+      if (!response) throw lastError;
+
       setResult(response.data);
       if (response.data?.company?.symbol) {
         setQuery(response.data.company.symbol);
@@ -54,12 +86,17 @@ function App() {
     } catch (err) {
       console.error(err);
       setError(
-        err.response?.data?.error || 
-        err.message || 
-        'An error occurred while fetching the analysis.'
+        err.code === 'ECONNABORTED'
+          ? 'The analysis request timed out. The server may still be starting up — please try again in a moment.'
+          : !err.response
+          ? 'Could not reach the analysis server. It may be waking up (free tier) — please try again in a moment.'
+          : err.response?.data?.error ||
+            err.message ||
+            'An error occurred while fetching the analysis.'
       );
     } finally {
       setLoading(false);
+      setStatusMessage(null);
     }
   };
 
@@ -86,7 +123,7 @@ function App() {
         <ErrorBoundary>
 
           {/* Loading Skeleton State */}
-          {loading && <DashboardSkeleton />}
+          {loading && <DashboardSkeleton message={statusMessage} />}
 
           {/* Empty State (Modern Interactive Hero) */}
           {!loading && !result && !error && (

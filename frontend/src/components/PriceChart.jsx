@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
-import { LineChart as LineChartIcon, Info, Calendar } from 'lucide-react';
+import { LineChart as LineChartIcon, Info } from 'lucide-react';
 
 const PriceChart = ({ historicalData, historicalStatus, historicalReason }) => {
   const [timeRange, setTimeRange] = useState('6M');
