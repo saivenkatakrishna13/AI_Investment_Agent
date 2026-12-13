@@ -25,6 +25,11 @@ const host = process.env.HOST || '0.0.0.0';
 const devOrigins = [
   'http://localhost:3000',
   'http://127.0.0.1:3000',
+  // Vite picks the next free port when 3000 is taken.
+  'http://localhost:3001',
+  'http://127.0.0.1:3001',
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
   'http://localhost:4173',
   'http://127.0.0.1:4173'
 ];
@@ -83,9 +88,10 @@ app.use((err, req, res, next) => {
   } else {
     console.warn(`Bad request (${status}) on ${req.method} ${req.originalUrl}: ${err.message}`);
   }
-  res.status(status).json({
-    error: status === 400 ? 'Invalid request body' : 'Internal server error'
-  });
+  let message = 'Internal server error';
+  if (status === 400) message = 'Invalid request body';
+  if (err.type === 'entity.too.large') message = 'Request body too large (max 100kb)';
+  res.status(status).json({ error: message });
 });
 
 // Warn (do not crash) about missing configuration at boot.
