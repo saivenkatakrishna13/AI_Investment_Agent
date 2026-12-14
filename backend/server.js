@@ -102,19 +102,22 @@ if (missingEnvVars.length > 0) {
 }
 
 // Render (and any host) requires listening on process.env.PORT on 0.0.0.0.
-const server = app.listen(port, host, () => {
-  console.log(`Server is running on http://${host}:${port}`);
-  console.log(`CORS allowed origins: ${allowedOrigins.join(', ')}`);
-});
+// Tests import this module and start their own listener on an ephemeral port.
+if (require.main === module) {
+  const server = app.listen(port, host, () => {
+    console.log(`Server is running on http://${host}:${port}`);
+    console.log(`CORS allowed origins: ${allowedOrigins.join(', ')}`);
+  });
 
-// Graceful shutdown so Render restarts/deploys don't leave sockets hanging.
-const shutdown = (signal) => {
-  console.log(`${signal} received, closing server...`);
-  server.close(() => process.exit(0));
-  setTimeout(() => process.exit(0), 10000).unref();
-};
-process.on('SIGTERM', () => shutdown('SIGTERM'));
-process.on('SIGINT', () => shutdown('SIGINT'));
+  // Graceful shutdown so Render restarts/deploys don't leave sockets hanging.
+  const shutdown = (signal) => {
+    console.log(`${signal} received, closing server...`);
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 10000).unref();
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
+}
 
 process.on('unhandledRejection', (reason) => {
   console.error('Unhandled promise rejection:', reason);

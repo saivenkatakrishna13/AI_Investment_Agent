@@ -1,238 +1,468 @@
-import React, { useState, useEffect } from 'react';
-import axios from 'axios';
-import { Sparkles, ArrowUpRight, AlertCircle, RefreshCw } from 'lucide-react';
-import Header from './components/Header';
-import MetricCards from './components/MetricCards';
-import PriceChart from './components/PriceChart';
-import AIAnalysis from './components/AIAnalysis';
-import NewsFeed from './components/NewsFeed';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import AppHeader from './components/AppHeader';
+import CompareView from './components/CompareView';
+import Dashboard from './components/Dashboard';
 import DashboardSkeleton from './components/DashboardSkeleton';
-import ErrorBoundary from './components/ErrorBoundary';
+import ErrorState from './components/ErrorState';
+import Landing from './components/Landing';
+import PrintView from './components/PrintView';
+import WatchlistView from './components/WatchlistView';
+import { researchCompany } from './lib/api';
+import { SearchError } from './lib/errors';
+import { downloadBrief } from './lib/export';
+import { navigate, useHashRoute } from './lib/router';
+import { formatDateTime } from './lib/metrics';
+import * as store from './lib/watchlist';
 
-// Configurable API origin: VITE_API_URL in production, localhost fallback in dev.
-const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:5002').replace(/\/+$/, '');
-const REQUEST_TIMEOUT_MS = 90000;
+const THEME_KEY = 'investiq-theme';
+const REQUEST_TIMEOUT_MS = 95000;
 const MAX_ATTEMPTS = 3;
 
-// Render's free tier sleeps when idle: retry cold-start failures instead of failing fast.
-const isRetryable = (err) =>
-  !err.response || [502, 503, 504].includes(err.response.status) || err.code === 'ECONNABORTED';
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function App() {
-  const [query, setQuery] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState(null);
-  const [result, setResult] = useState(null);
-  const [statusMessage, setStatusMessage] = useState(null);
-
-  // Theme Management (Dark by default, persisted in localStorage)
+export default function App() {
   const [theme, setTheme] = useState(() => {
-    return localStorage.getItem('theme') || 'dark';
+    try {
+      return localStorage.getItem(THEME_KEY) === 'light' ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
   });
+  const [query, setQuery] = useState('');
+  const [phase, setPhase] = useState('idle'); // idle | loading | ready | error
+  const [report, setReport] = useState(null);
+  const [error, setError] = useState(null);
+  const [refreshError, setRefreshError] = useState(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshingKey, setRefreshingKey] = useState(null);
+  const [notice, setNotice] = useState(null);
+  const [announcement, setAnnouncement] = useState('');
+  const [lastTicker, setLastTicker] = useState('');
+
+  const requestIdRef = useRef(0);
+  const abortRef = useRef(null);
+  const reportRef = useRef(null);
+  const demoRanRef = useRef(false);
+
+  const storeState = useSyncExternalStore(store.subscribe, store.getState, store.getState);
+  const { path, params } = useHashRoute();
 
   useEffect(() => {
-    if (theme === 'dark') {
-      document.documentElement.classList.add('dark');
-    } else {
-      document.documentElement.classList.remove('dark');
+    reportRef.current = report;
+  }, [report]);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    document.documentElement.style.colorScheme = theme;
+    try {
+      localStorage.setItem(THEME_KEY, theme);
+    } catch {
+      /* storage can be blocked; the theme still applies for this session */
     }
-    localStorage.setItem('theme', theme);
   }, [theme]);
 
-  const toggleTheme = () => {
+  useEffect(() => () => abortRef.current?.abort(), []);
+
+  const toggleTheme = useCallback(() => {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
-  };
+  }, []);
 
-  const handleSearch = async (e, tickerOverride) => {
-    if (e && e.preventDefault) e.preventDefault();
-    const targetSymbol = (tickerOverride || query).trim();
-    if (!targetSymbol) return;
+  /** Runs one research request. Returns true when fresh data was stored. */
+  const runSearch = useCallback(async (rawTerm) => {
+    const term = String(rawTerm || '').trim();
+    if (!term) return false;
 
-    setLoading(true);
+    const keepReport = Boolean(reportRef.current);
+    const requestId = requestIdRef.current + 1;
+    requestIdRef.current = requestId;
+    abortRef.current?.abort();
+
+    setQuery(term);
+    setPhase(keepReport ? 'ready' : 'loading');
+    setRefreshing(keepReport);
     setError(null);
-    setResult(null);
-    setStatusMessage(null);
+    setRefreshError(null);
+    setNotice(null);
+    setAnnouncement(`Loading research for ${term}.`);
+
+    const stale = () => requestIdRef.current !== requestId;
+    let timedOut = false;
 
     try {
-      let response = null;
-      let lastError = null;
+      let data = null;
 
       for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+        if (stale()) return false;
+
+        const controller = new AbortController();
+        abortRef.current = controller;
+        const timer = setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, REQUEST_TIMEOUT_MS);
+
         try {
-          response = await axios.post(
-            `${API_BASE}/api/research`,
-            { company: targetSymbol },
-            { timeout: REQUEST_TIMEOUT_MS }
-          );
+          data = await researchCompany(term, { signal: controller.signal });
+          clearTimeout(timer);
           break;
         } catch (err) {
-          lastError = err;
-          if (!isRetryable(err) || attempt === MAX_ATTEMPTS) break;
-          setStatusMessage(
+          clearTimeout(timer);
+          if (stale()) return false;
+
+          if (err.name === 'AbortError' && timedOut) {
+            throw new SearchError('The request took too long. The server may still be starting up.', {
+              timedOut: true,
+              retryable: false,
+            });
+          }
+          if (err.name === 'AbortError') return false;
+
+          if (!err.retryable || attempt === MAX_ATTEMPTS) throw err;
+
+          setNotice(
             attempt === 1
-              ? 'Waking up the analysis server (free-tier cold start) — this can take up to a minute…'
-              : `Still connecting… retry ${attempt + 1} of ${MAX_ATTEMPTS}.`
+              ? 'Waking the analysis server. This can take up to a minute.'
+              : `Still connecting. Retry ${attempt + 1} of ${MAX_ATTEMPTS}.`
           );
-          await new Promise((resolve) => setTimeout(resolve, attempt * 3000));
+          await wait(attempt * 2500);
+          if (stale()) return false;
         }
       }
 
-      if (!response) throw lastError;
+      if (stale()) return false;
+      if (!data) throw new SearchError('The server returned no data for that company.');
 
-      setResult(response.data);
-      if (response.data?.company?.symbol) {
-        setQuery(response.data.company.symbol);
-      }
-    } catch (err) {
-      console.error(err);
-      setError(
-        err.code === 'ECONNABORTED'
-          ? 'The analysis request timed out. The server may still be starting up — please try again in a moment.'
-          : !err.response
-          ? 'Could not reach the analysis server. It may be waking up (free tier) — please try again in a moment.'
-          : err.response?.data?.error ||
-            err.message ||
-            'An error occurred while fetching the analysis.'
+      const { snapshot } = store.recordSnapshot(data);
+      if (!snapshot) throw new SearchError('The response has no instrument identity, so it cannot be saved.');
+
+      setReport({ ...snapshot, origin: 'live' });
+      setLastTicker(snapshot.symbol || term);
+      setPhase('ready');
+      setRefreshing(false);
+      setNotice(null);
+      navigate('/company');
+
+      const price = data.financialMetrics?.currentPrice;
+      setAnnouncement(
+        `Results ready for ${data.company?.name || term}. ${
+          price && price !== 'Unavailable' ? `Latest price ${price}.` : 'No verified quote was returned.'
+        }`
       );
-    } finally {
-      setLoading(false);
-      setStatusMessage(null);
+      return true;
+    } catch (err) {
+      if (stale()) return false;
+      const message =
+        err instanceof SearchError
+          ? err.message
+          : 'Something went wrong while fetching the analysis. Please try again.';
+      setRefreshing(false);
+
+      if (keepReport) {
+        setRefreshError(message);
+        setPhase('ready');
+        setAnnouncement(`Refresh failed. ${message} The earlier snapshot is still available.`);
+        return false;
+      }
+
+      setError({ message, timedOut: err.timedOut || timedOut });
+      setPhase('error');
+      setNotice(null);
+      setAnnouncement(`Search failed. ${message}`);
+      return false;
     }
+  }, []);
+
+  // Dev-only deep link for design QA: /?demo=__apple (fixtures must be on).
+  useEffect(() => {
+    if (!import.meta.env.DEV || demoRanRef.current) return;
+    const demo = new URLSearchParams(window.location.search).get('demo');
+    if (!demo) return;
+    demoRanRef.current = true;
+    const key = demo.startsWith('__') ? demo : `__${demo}`;
+    runSearch(key);
+    setQuery(key === '__fail' ? 'Apple' : 'AAPL');
+  }, [runSearch]);
+
+  // Keep the header field in step with the report on screen.
+  const savedId = path.startsWith('/report/') ? decodeURIComponent(path.slice('/report/'.length)) : null;
+  const printId = path.startsWith('/print/') ? decodeURIComponent(path.slice('/print/'.length)) : null;
+  const savedSnapshot = savedId ? store.getSnapshotById(savedId) : null;
+  const savedReport = savedSnapshot ? { ...savedSnapshot, origin: 'saved' } : null;
+  const activeReport = savedId ? savedReport : path === '/company' ? report : null;
+  const activeSymbol = activeReport?.symbol;
+
+  useEffect(() => {
+    if (activeSymbol) setQuery(activeSymbol);
+  }, [activeSymbol, activeReport?.id]);
+
+  const goHome = useCallback(() => {
+    requestIdRef.current += 1;
+    abortRef.current?.abort();
+    setPhase('idle');
+    setReport(null);
+    setError(null);
+    setRefreshError(null);
+    setRefreshing(false);
+    setNotice(null);
+    setQuery('');
+    setAnnouncement('Search cleared.');
+    navigate('/');
+  }, []);
+
+  const previous = activeReport
+    ? store.getPreviousSnapshot(activeReport.key, activeReport.id)
+    : null;
+  const saved = activeReport ? store.isSaved(activeReport.key) : false;
+  const watchlist = store.watchlistEntries();
+
+  const toggleSave = useCallback(() => {
+    if (!activeReport) return;
+    if (store.isSaved(activeReport.key)) {
+      store.removeCompany(activeReport.key);
+      setAnnouncement('Removed from the watchlist.');
+      return;
+    }
+    const outcome = store.saveCompany(activeReport.payload);
+    setAnnouncement(
+      outcome.duplicate ? 'This company is already in the watchlist.' : 'Saved to the watchlist.'
+    );
+  }, [activeReport]);
+
+  const handleExport = useCallback(() => {
+    if (!activeReport) return;
+    downloadBrief({
+      report: activeReport,
+      previous: store.getPreviousSnapshot(activeReport.key, activeReport.id),
+    });
+    setAnnouncement('Research brief downloaded as Markdown.');
+  }, [activeReport]);
+
+  const handlePrint = useCallback(() => {
+    if (!activeReport) return;
+    navigate(`/print/${encodeURIComponent(activeReport.id)}`);
+  }, [activeReport]);
+
+  const openCompare = useCallback(
+    (symbol, extraSelected = []) => {
+      const others = watchlist
+        .filter((entry) => entry.latest.symbol !== symbol)
+        .slice(0, 2)
+        .map((entry) => entry.latest.symbol);
+      const symbols = [symbol, ...new Set(extraSelected.filter(Boolean)), ...others].filter(Boolean);
+      const unique = [...new Set(symbols)].slice(0, 3);
+      navigate(`/compare?symbols=${unique.map(encodeURIComponent).join(',')}`);
+    },
+    [watchlist]
+  );
+
+  const handleRefreshEntry = useCallback(
+    async (entry) => {
+      setRefreshingKey(entry.key);
+      await runSearch(entry.latest.symbol);
+      setRefreshingKey(null);
+    },
+    [runSearch]
+  );
+
+  const handleOpenSnapshot = useCallback((snapshot) => {
+    navigate(`/report/${encodeURIComponent(snapshot.id)}`);
+  }, []);
+
+  const handleRemoveEntry = useCallback((entry) => {
+    store.removeCompany(entry.key);
+    setAnnouncement(`${entry.latest.name} removed from the watchlist.`);
+  }, []);
+
+  const compareSymbols = (params.get('symbols') || '')
+    .split(',')
+    .map((item) => item.trim().toUpperCase())
+    .filter(Boolean);
+  const compareSnapshots = compareSymbols.map((symbol) => store.findLatestBySymbol(symbol)).filter(Boolean);
+  const addable = watchlist.filter((entry) => !compareSymbols.includes(entry.latest.symbol));
+
+  const navCompare = () => {
+    const symbols = compareSymbols.length > 0 ? compareSymbols : watchlist.slice(0, 3).map((entry) => entry.latest.symbol);
+    navigate(`/compare${symbols.length ? `?symbols=${symbols.join(',')}` : ''}`);
   };
 
-  const quickTickers = [
-    { symbol: 'AAPL', name: 'Apple Inc.' },
-    { symbol: 'NVDA', name: 'NVIDIA Corp.' },
-    { symbol: 'MSFT', name: 'Microsoft Corp.' },
-    { symbol: 'AMZN', name: 'Amazon.com' },
-    { symbol: 'TSLA', name: 'Tesla Inc.' }
-  ];
+  const isWatchlistView = path === '/watchlist';
+  const isCompareView = path === '/compare';
+  const showLanding =
+    !savedId &&
+    !printId &&
+    !isWatchlistView &&
+    !isCompareView &&
+    !report &&
+    phase !== 'error' &&
+    phase !== 'loading';
+
+  if (printId) {
+    const printReport = store.getSnapshotById(printId);
+    return (
+      <PrintView
+        report={printReport}
+        previous={printReport ? store.getPreviousSnapshot(printReport.key, printReport.id) : null}
+        onClose={() => navigate(savedId ? '/report/' : '/watchlist')}
+      />
+    );
+  }
+
+  const header = showLanding ? null : (
+    <AppHeader
+      query={query}
+      onValueChange={setQuery}
+      onSubmit={runSearch}
+      theme={theme}
+      onToggleTheme={toggleTheme}
+      onHome={goHome}
+      onWatchlist={() => navigate('/watchlist')}
+      onCompare={navCompare}
+      active={isWatchlistView ? 'watchlist' : isCompareView ? 'compare' : undefined}
+      watchlistCount={storeState.watchlist.length}
+    />
+  );
 
   return (
-    <div className="min-h-screen bg-[#f8fafc] dark:bg-[#0b0f17] text-slate-900 dark:text-slate-100 font-sans selection:bg-emerald-500/20 selection:text-emerald-500 transition-colors duration-200">
-      <Header 
-        query={query} 
-        setQuery={setQuery} 
-        handleSearch={handleSearch} 
-        loading={loading}
-        theme={theme}
-        toggleTheme={toggleTheme}
-      />
+    <div className="min-h-screen bg-[var(--canvas)] text-[var(--ink)]">
+      <a
+        href="#main"
+        className="sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-3 focus:z-50 focus:rounded-md focus:bg-[var(--surface)] focus:px-3 focus:py-2 focus:text-sm focus:font-semibold"
+      >
+        Skip to content
+      </a>
 
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <ErrorBoundary>
+      {showLanding ? (
+        <Landing
+          query={query}
+          onValueChange={setQuery}
+          onSubmit={runSearch}
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          onWatchlist={() => navigate('/watchlist')}
+          watchlistCount={storeState.watchlist.length}
+        />
+      ) : (
+        header
+      )}
 
-          {/* Loading Skeleton State */}
-          {loading && <DashboardSkeleton message={statusMessage} />}
+      <main
+        id="main"
+        className={
+          showLanding
+            ? 'sr-only'
+            : `mx-auto w-full px-4 pb-16 pt-6 sm:px-6 ${isCompareView || isWatchlistView ? 'max-w-page' : 'max-w-page'}`
+        }
+      >
+        {isWatchlistView ? (
+          <WatchlistView
+            entries={watchlist}
+            onOpen={(entry) => handleOpenSnapshot(entry.latest)}
+            onRefresh={handleRefreshEntry}
+            onRemove={handleRemoveEntry}
+            onCompare={(entries) => {
+              navigate(`/compare?symbols=${entries.map((entry) => encodeURIComponent(entry.latest.symbol)).join(',')}`);
+            }}
+            refreshingKey={refreshingKey}
+            storageOk={store.storageIsPersistent()}
+          />
+        ) : null}
 
-          {/* Empty State (Modern Interactive Hero) */}
-          {!loading && !result && !error && (
-            <div className="flex flex-col items-center justify-center py-20 sm:py-28 text-center max-w-2xl mx-auto">
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 mb-6 shadow-xs">
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>Next-Gen Financial Intelligence</span>
-              </div>
+        {isCompareView ? (
+          <CompareView
+            snapshots={compareSnapshots}
+            addable={addable}
+            onAdd={(symbol) => {
+              const next = [...new Set([...compareSymbols, symbol])].slice(0, 3);
+              navigate(`/compare?symbols=${next.map(encodeURIComponent).join(',')}`);
+            }}
+            onRemoveSymbol={(symbol) => {
+              const next = compareSymbols.filter((item) => item !== symbol);
+              navigate(`/compare${next.length ? `?symbols=${next.map(encodeURIComponent).join(',')}` : ''}`);
+            }}
+            onOpenReport={(column) => handleOpenSnapshot(column)}
+            onBack={() => navigate('/watchlist')}
+          />
+        ) : null}
 
-              <h2 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-slate-900 dark:text-white mb-3">
-                Institutional-Grade Market Analysis Powered by AI
-              </h2>
-              <p className="text-sm text-slate-500 dark:text-slate-400 max-w-lg mb-8 leading-relaxed">
-                Enter any company name or stock ticker to aggregate real-time valuation multiples, price action, and autonomous investment thesis synthesis via NVIDIA NIM.
+        {!isWatchlistView && !isCompareView && savedId ? (
+          activeReport ? (
+            <Dashboard
+              report={activeReport}
+              previous={previous}
+              saved={saved}
+              onToggleSave={toggleSave}
+              onRefresh={() => runSearch(activeReport.symbol)}
+              refreshing={refreshing}
+              refreshError={refreshError}
+              onExport={handleExport}
+              onPrint={handlePrint}
+              onCompare={() => openCompare(activeReport.symbol)}
+              onOpenEarlier={previous ? () => handleOpenSnapshot(previous) : null}
+            />
+          ) : (
+            <div className="surface mx-auto max-w-lg p-6 text-center">
+              <p className="text-sm font-semibold text-[var(--ink)]">That saved report is not in this browser.</p>
+              <p className="mt-1 text-sm text-[var(--muted)]">
+                Saved research lives in local storage on this device. It may have been removed or saved in
+                another browser.
               </p>
-
-              {/* Quick Select Shortcut Chips */}
-              <div className="w-full">
-                <p className="text-xs font-medium uppercase tracking-wider text-slate-400 dark:text-slate-500 mb-3">
-                  Trending Assets
-                </p>
-                <div className="flex flex-wrap items-center justify-center gap-2">
-                  {quickTickers.map((item) => (
-                    <button
-                      key={item.symbol}
-                      onClick={() => {
-                        setQuery(item.symbol);
-                        handleSearch(null, item.symbol);
-                      }}
-                      className="group flex items-center gap-2 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 hover:bg-slate-50 dark:hover:bg-slate-800 hover:border-emerald-500/40 dark:hover:border-emerald-500/40 shadow-xs hover:shadow-sm hover:-translate-y-0.5 transition-all text-left"
-                    >
-                      <span className="font-bold text-xs text-slate-900 dark:text-white">
-                        {item.symbol}
-                      </span>
-                      <span className="text-xs text-slate-400 dark:text-slate-500 font-medium">
-                        {item.name}
-                      </span>
-                      <ArrowUpRight className="w-3 h-3 text-slate-400 group-hover:text-emerald-500 transition-colors" />
-                    </button>
-                  ))}
-                </div>
-              </div>
+              <button type="button" className="btn mt-3" onClick={() => navigate('/watchlist')}>
+                Open watchlist
+              </button>
             </div>
-          )}
+          )
+        ) : null}
 
-          {/* Error State */}
-          {error && !loading && (
-            <div className="p-6 rounded-2xl bg-rose-500/5 dark:bg-rose-950/20 border border-rose-500/30 text-center max-w-xl mx-auto my-12 shadow-sm space-y-3">
-              <div className="w-10 h-10 rounded-xl bg-rose-500/10 text-rose-500 flex items-center justify-center mx-auto">
-                <AlertCircle className="w-5 h-5" />
-              </div>
-              <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                Analysis Request Failed
-              </h3>
-              <p className="text-xs text-slate-600 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
-                {error}
-              </p>
-              <div className="pt-2">
-                <button
-                  onClick={() => handleSearch(null, query)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors shadow-xs"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  Try Again
-                </button>
-              </div>
-            </div>
-          )}
+        {!isWatchlistView && !isCompareView && !savedId ? (
+          <>
+            {phase === 'loading' ? <DashboardSkeleton message={notice} /> : null}
 
-          {/* Dashboard View */}
-          {result && !loading && !error && (
-            <div className="space-y-6">
-              
-              {/* Top Section: Hero Ticker Header + Compact Metric Cards */}
-              <MetricCards 
-                metrics={result.financialMetrics} 
-                company={result.company?.symbol || result.ticker}
-                companyName={result.company?.name || result.companyName}
+            {phase === 'ready' && activeReport ? (
+              <Dashboard
+                report={activeReport}
+                previous={previous}
+                saved={saved}
+                onToggleSave={toggleSave}
+                onRefresh={() => runSearch(activeReport.symbol)}
+                refreshing={refreshing}
+                refreshError={refreshError}
+                onExport={handleExport}
+                onPrint={handlePrint}
+                onCompare={() => openCompare(activeReport.symbol)}
+                onOpenEarlier={previous ? () => handleOpenSnapshot(previous) : null}
               />
+            ) : null}
 
-              {/* Middle Section: Price Chart (8 cols) & AI Analysis (4 cols) */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                
-                {/* Left Column: Price Chart */}
-                <div className="lg:col-span-8">
-                  <PriceChart 
-                    historicalData={result.historicalData} 
-                    historicalStatus={result.historicalStatus}
-                    historicalReason={result.historicalReason}
-                  />
-                </div>
-
-                {/* Right Column: AI Analysis Panel */}
-                <div className="lg:col-span-4">
-                  <AIAnalysis analysis={result} />
-                </div>
-
-              </div>
-
-              {/* Bottom Section: Market Intelligence / News Feed */}
-              <NewsFeed newsData={result.newsData} />
-
-            </div>
-          )}
-
-        </ErrorBoundary>
+            {phase === 'error' && error ? (
+              <ErrorState
+                message={error.message}
+                timedOut={error.timedOut}
+                onRetry={() => runSearch(lastTicker || query)}
+                onHome={goHome}
+              />
+            ) : null}
+          </>
+        ) : null}
       </main>
+
+      {!showLanding ? (
+        <footer className="mx-auto w-full max-w-page px-4 pb-8 sm:px-6">
+          <p className="border-t border-[var(--line)] pt-4 text-[11px] leading-relaxed text-[var(--muted)]">
+            Quotes and fundamentals may be delayed. The AI assessment is not investment advice. Saved
+            research stays in this browser.
+          </p>
+        </footer>
+      ) : null}
+
+      <div role="status" aria-live="polite" className="sr-only">
+        {announcement}
+      </div>
+
+      <div className="sr-only" aria-live="polite">
+        {savedId && activeReport
+          ? `Saved snapshot retrieved ${formatDateTime(activeReport.retrievedAt) || ''}.`
+          : ''}
+      </div>
     </div>
   );
 }
-
-export default App;

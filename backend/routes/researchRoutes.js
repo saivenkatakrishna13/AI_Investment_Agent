@@ -4,6 +4,7 @@ const finnhubService = require('../services/finnhubService');
 const alphaVantageService = require('../services/alphaVantageService');
 const newsService = require('../services/newsService');
 const nvidiaService = require('../services/nvidiaService');
+const { selectRelevantNews } = require('../services/newsRelevance');
 
 // Providers quote in the company's listing currency, so never assume USD.
 const CURRENCY_SYMBOLS = {
@@ -160,6 +161,32 @@ router.post('/research', async (req, res) => {
     const finnQuote = finnhubData?.quote || {};
     const avQuote = alphaVantageQuote || {};
     const currencyCode = finnhubData?.profile?.currency || alphaVantageOverview?.Currency || 'USD';
+    const currencyKnown = Boolean(finnhubData?.profile?.currency || alphaVantageOverview?.Currency);
+    const currencySource = finnhubData?.profile?.currency
+      ? 'finnhub'
+      : alphaVantageOverview?.Currency
+        ? 'alphavantage'
+        : 'assumed';
+
+    const resolvedCompanyName =
+      finnhubData?.profile?.name ||
+      alphaVantageOverview?.Name ||
+      companyDisplayName ||
+      ticker;
+    const resolvedExchange = finnhubData?.profile?.exchange || alphaVantageOverview?.Exchange || null;
+
+    const retrievedAt = new Date().toISOString();
+
+    const toNumber = (value) => {
+      const num = typeof value === 'number' ? value : parseFloat(value);
+      return Number.isFinite(num) ? num : null;
+    };
+
+    // Raw quote numbers, kept beside the display strings for comparisons.
+    const rawQuote = {
+      price: null, change: null, changePercent: null,
+      previousClose: null, high: null, low: null, open: null
+    };
 
     let currentPrice = 'Unavailable';
     let dailyChange = 'Unavailable';
@@ -180,6 +207,13 @@ router.post('/research', async (req, res) => {
       if (typeof finnQuote.h === 'number' && finnQuote.h > 0) high = formatPrice(finnQuote.h, currencyCode);
       if (typeof finnQuote.l === 'number' && finnQuote.l > 0) low = formatPrice(finnQuote.l, currencyCode);
       if (typeof finnQuote.o === 'number' && finnQuote.o > 0) open = formatPrice(finnQuote.o, currencyCode);
+      rawQuote.price = toNumber(finnQuote.c);
+      rawQuote.change = toNumber(finnQuote.d);
+      rawQuote.changePercent = toNumber(finnQuote.dp);
+      rawQuote.previousClose = toNumber(finnQuote.pc);
+      rawQuote.high = toNumber(finnQuote.h);
+      rawQuote.low = toNumber(finnQuote.l);
+      rawQuote.open = toNumber(finnQuote.o);
     } else if (avQuote['05. price'] && parseFloat(avQuote['05. price']) > 0) {
       const p = parseFloat(avQuote['05. price']);
       const c = parseFloat(avQuote['09. change']);
@@ -191,45 +225,86 @@ router.post('/research', async (req, res) => {
       if (avQuote['03. high']) high = formatPrice(parseFloat(avQuote['03. high']), currencyCode);
       if (avQuote['04. low']) low = formatPrice(parseFloat(avQuote['04. low']), currencyCode);
       if (avQuote['02. open']) open = formatPrice(parseFloat(avQuote['02. open']), currencyCode);
+      rawQuote.price = toNumber(avQuote['05. price']);
+      rawQuote.change = toNumber(avQuote['09. change']);
+      rawQuote.changePercent = toNumber(String(avQuote['10. change percent'] || '').replace('%', ''));
+      rawQuote.previousClose = toNumber(avQuote['08. previous close']);
+      rawQuote.high = toNumber(avQuote['03. high']);
+      rawQuote.low = toNumber(avQuote['04. low']);
+      rawQuote.open = toNumber(avQuote['02. open']);
     }
+
+    // Provider timestamp for the quote, so retrieval time is never mistaken for it.
+    const quoteAsOf = (() => {
+      const unix = Number(finnQuote.t);
+      if (Number.isFinite(unix) && unix > 0) return new Date(unix * 1000).toISOString();
+      const avDay = avQuote['07. latest trading day'];
+      if (typeof avDay === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(avDay)) return `${avDay}T00:00:00.000Z`;
+      return null;
+    })();
 
     // 2. Resolve Best Fundamental Valuation Metrics
     let marketCap = 'Unavailable';
+    let marketCapRaw = null; // whole currency units
+    let marketCapSource = null;
     if (alphaVantageOverview?.MarketCapitalization && !alphaVantageOverview.isRateLimited) {
       marketCap = formatMarketCap(alphaVantageOverview.MarketCapitalization, 'dollars', currencyCode);
+      marketCapRaw = toNumber(alphaVantageOverview.MarketCapitalization);
+      marketCapSource = 'alphavantage';
     } else if (finnhubData?.profile?.marketCapitalization) {
       marketCap = formatMarketCap(finnhubData.profile.marketCapitalization, 'millions', currencyCode);
+      marketCapRaw = toNumber(finnhubData.profile.marketCapitalization);
+      if (marketCapRaw !== null) marketCapRaw *= 1e6; // Finnhub reports millions
+      marketCapSource = 'finnhub';
     } else if (finnhubData?.metric?.marketCapitalization) {
       marketCap = formatMarketCap(finnhubData.metric.marketCapitalization, 'millions', currencyCode);
+      marketCapRaw = toNumber(finnhubData.metric.marketCapitalization);
+      if (marketCapRaw !== null) marketCapRaw *= 1e6;
+      marketCapSource = 'finnhub';
     }
 
     let peRatio = 'Unavailable';
+    let peRatioRaw = null;
+    let peSource = null;
     const avPeRatio = parseFloat(alphaVantageOverview?.PERatio);
     if (Number.isFinite(avPeRatio) && alphaVantageOverview.PERatio !== 'None' && !alphaVantageOverview.isRateLimited) {
       peRatio = avPeRatio.toFixed(2);
+      peRatioRaw = avPeRatio;
+      peSource = 'alphavantage';
     } else if (typeof finnhubData?.metric?.peTTM === 'number' && finnhubData.metric.peTTM > 0) {
       peRatio = finnhubData.metric.peTTM.toFixed(2);
+      peRatioRaw = finnhubData.metric.peTTM;
+      peSource = 'finnhub';
     } else if (typeof finnhubData?.metric?.peBasicExclExtraTTM === 'number' && finnhubData.metric.peBasicExclExtraTTM > 0) {
       peRatio = finnhubData.metric.peBasicExclExtraTTM.toFixed(2);
+      peRatioRaw = finnhubData.metric.peBasicExclExtraTTM;
+      peSource = 'finnhub';
     }
 
     let eps = 'Unavailable';
+    let epsRaw = null;
     const avEps = parseFloat(alphaVantageOverview?.EPS);
     if (Number.isFinite(avEps) && alphaVantageOverview.EPS !== 'None' && !alphaVantageOverview.isRateLimited) {
       eps = formatSignedAmount(avEps, currencyCode);
+      epsRaw = avEps;
     } else if (typeof finnhubData?.metric?.epsTTM === 'number') {
       eps = formatSignedAmount(finnhubData.metric.epsTTM, currencyCode);
+      epsRaw = finnhubData.metric.epsTTM;
     }
 
     let revenue = 'Unavailable';
+    let revenueRaw = null;
     if (alphaVantageOverview?.RevenueTTM && alphaVantageOverview.RevenueTTM !== 'None' && !alphaVantageOverview.isRateLimited) {
       revenue = formatMarketCap(alphaVantageOverview.RevenueTTM, 'dollars', currencyCode);
+      revenueRaw = toNumber(alphaVantageOverview.RevenueTTM);
     }
 
     let profitMargin = 'Unavailable';
+    let profitMarginRaw = null; // percent, 0-100
     const avProfitMargin = parseFloat(alphaVantageOverview?.ProfitMargin);
     if (Number.isFinite(avProfitMargin) && alphaVantageOverview.ProfitMargin !== 'None' && !alphaVantageOverview.isRateLimited) {
       profitMargin = `${(avProfitMargin * 100).toFixed(2)}%`;
+      profitMarginRaw = avProfitMargin * 100;
     }
 
     const financialMetrics = {
@@ -248,6 +323,33 @@ router.post('/research', async (req, res) => {
       eps,
       revenue,
       profitMargin
+    };
+
+    // Structured, unit-aware numbers for comparisons. The display strings above
+    // stay exactly as they are so existing callers keep working.
+    const availability = {
+      price: rawQuote.price !== null,
+      dailyChange: rawQuote.change !== null && rawQuote.changePercent !== null,
+      previousClose: rawQuote.previousClose !== null,
+      dayRange: rawQuote.low !== null && rawQuote.high !== null,
+      marketCap: marketCapRaw !== null,
+      peRatio: peRatioRaw !== null,
+      eps: epsRaw !== null,
+      revenue: revenueRaw !== null,
+      profitMargin: profitMarginRaw !== null
+    };
+
+    const structuredMetrics = {
+      currency: currencyCode,
+      currencyKnown,
+      currencySource,
+      quote: { ...rawQuote },
+      marketCap: marketCapRaw !== null ? { value: marketCapRaw, currency: currencyCode } : null,
+      peRatio: peRatioRaw,
+      eps: epsRaw !== null ? { value: epsRaw, currency: currencyCode } : null,
+      revenue: revenueRaw !== null ? { value: revenueRaw, currency: currencyCode } : null,
+      profitMarginPercent: profitMarginRaw,
+      availability
     };
 
     // 3. Format Historical Data & Status
@@ -276,44 +378,61 @@ router.post('/research', async (req, res) => {
       historicalReason = 'Historical price data unavailable for this ticker.';
     }
 
-    // 4. News Aggregation & Dynamic Japanese Translation
-    let finalNews = [];
+    // 4. News aggregation, relevance selection, and dedupe
+    let aggregatedNews = [];
+    let newsSource = null;
     if (Array.isArray(newsData) && newsData.length > 0) {
-      finalNews = newsData;
+      aggregatedNews = newsData;
+      newsSource = 'newsapi';
     } else if (Array.isArray(finnhubData?.news) && finnhubData.news.length > 0) {
-      finalNews = finnhubData.news.map(n => ({
+      aggregatedNews = finnhubData.news.map(n => ({
         title: n.headline,
         description: n.summary,
         url: n.url,
         publishedAt: n.datetime ? new Date(n.datetime * 1000).toISOString() : new Date().toISOString(),
         source: { name: n.source || 'Finnhub' }
       }));
+      newsSource = 'finnhub';
     }
 
     // Nothing usable from any provider: report the unknown identity instead of
     // letting the AI invent a verdict from an empty payload.
     const hasMarketData = currentPrice !== 'Unavailable' || marketCap !== 'Unavailable';
-    if (!hasMarketData && finalNews.length === 0 && providerErrors.length === 0) {
+    if (!hasMarketData && aggregatedNews.length === 0 && providerErrors.length === 0) {
       return res.status(404).json({ error: `No market data found for "${rawInput}". Check the ticker or company name.` });
     }
 
-    // Dynamically translate Japanese news articles into English
-    finalNews = await nvidiaService.translateJapaneseNews(finalNews);
+    // Company coverage first, then broader market coverage. The AI receives the
+    // same company list that the dashboard shows.
+    const relevance = selectRelevantNews({
+      articles: aggregatedNews,
+      name: resolvedCompanyName,
+      symbol: ticker,
+      aliases: [companyDisplayName, finnhubData?.profile?.name, alphaVantageOverview?.Name].filter(Boolean)
+    });
 
-    const resolvedCompanyName = 
-      finnhubData?.profile?.name || 
-      alphaVantageOverview?.Name || 
-      companyDisplayName || 
-      ticker;
-    const resolvedExchange = finnhubData?.profile?.exchange || alphaVantageOverview?.Exchange || null;
+    let companyNews = relevance.company;
+    const marketNews = relevance.market;
+    try {
+      if (companyNews.length > 0) {
+        companyNews = await nvidiaService.translateJapaneseNews(companyNews);
+      }
+    } catch (translateError) {
+      console.warn('News translation failed, keeping original headlines:', translateError.message);
+    }
 
     // 5. NVIDIA NIM AI Analysis
     const combinedData = {
       company: ticker,
       companyName: resolvedCompanyName,
       fundamentals: financialMetrics,
-      news: finalNews,
-      historicalStatus
+      news: companyNews,
+      historicalStatus,
+      newsMeta: {
+        companyCount: companyNews.length,
+        marketCount: marketNews.length,
+        duplicatesDropped: relevance.duplicatesDropped
+      }
     };
 
     console.log(`Sending real data for ${ticker} to NVIDIA NIM (${process.env.NVIDIA_MODEL || 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning'})...`);
@@ -330,7 +449,7 @@ router.post('/research', async (req, res) => {
         summary: `AI analysis is temporarily unavailable (${aiError.message}). The fundamental and market data above were retrieved successfully.`,
         keyReasons: [],
         risks: ['AI-generated risk assessment is unavailable for this request.'],
-        newsSummary: finalNews.length > 0
+        newsSummary: companyNews.length > 0
           ? 'News headlines were retrieved, but the AI sentiment summary is unavailable right now.'
           : 'No news data available for this ticker.',
         finalVerdict: 'Unable to generate an AI verdict right now. Review the raw metrics and try again shortly.',
@@ -339,6 +458,33 @@ router.post('/research', async (req, res) => {
     }
 
     // 6. Return Structured Unified Response
+    const provenance = {
+      retrievedAt,
+      quote: {
+        source: rawQuote.price === null
+          ? null
+          : (typeof finnQuote.c === 'number' && finnQuote.c > 0 ? 'finnhub' : 'alphavantage'),
+        asOf: quoteAsOf
+      },
+      fundamentals: { source: marketCapSource || peSource || null },
+      history: {
+        source: historicalData.length > 0 ? 'alphavantage' : null,
+        status: historicalStatus,
+        asOf: historicalData.length > 0 ? historicalData[historicalData.length - 1].date : null
+      },
+      news: {
+        source: newsSource,
+        companyCount: companyNews.length,
+        marketCount: marketNews.length,
+        duplicatesDropped: relevance.duplicatesDropped
+      },
+      ai: {
+        provider: analysis.provider === 'unavailable' ? 'unavailable' : 'nvidia-nim',
+        model: process.env.NVIDIA_MODEL || 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning'
+      },
+      providerErrors: [...providerErrors]
+    };
+
     res.json({
       company: {
         symbol: ticker,
@@ -349,10 +495,20 @@ router.post('/research', async (req, res) => {
       companyName: resolvedCompanyName,
       ticker,
       financialMetrics,
+      structuredMetrics,
+      provenance,
+      retrievedAt,
       historicalData,
       historicalStatus,
       historicalReason,
-      newsData: finalNews,
+      newsData: companyNews,
+      marketNews,
+      newsMeta: {
+        companyCount: companyNews.length,
+        marketCount: marketNews.length,
+        duplicatesDropped: relevance.duplicatesDropped,
+        inputCount: relevance.inputCount
+      },
       aiAnalysis: analysis,
       decision: analysis.decision,
       confidence: analysis.confidence,

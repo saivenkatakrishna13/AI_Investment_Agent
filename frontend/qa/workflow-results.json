@@ -1,0 +1,403 @@
+{
+  "results": [
+    {
+      "name": "watchlist starts empty",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "landing renders search field",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "Apple research loads",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "identity is Apple Inc.",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "daily change stays separate",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "daily change percent shown",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "search made provider calls",
+      "pass": true,
+      "detail": "9 provider calls"
+    },
+    {
+      "name": "company coverage includes only Apple stories",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "unrelated art story is out of company coverage",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "market coverage section holds the unrelated story",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "save control is present",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "save state switches to Saved",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "watchlist badge shows one company",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "watchlist is written to local storage",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "watchlist renders after reload",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "saved row shows symbol and last saved quote",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "saved row shows retrieval time",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "open saved research",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "saved report opens",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "reopen makes zero provider calls",
+      "pass": true,
+      "detail": "0 calls"
+    },
+    {
+      "name": "saved report keeps its original price",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "refresh control is present",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "refresh loads the new quote",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "refresh makes provider calls",
+      "pass": true,
+      "detail": "9 calls"
+    },
+    {
+      "name": "change panel shows +5.00% since the snapshot",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "change panel keeps daily change distinct",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "AI decision change is stated",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "newly available fundamentals are listed",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "new company headline is listed",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "new headline is in company coverage",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "two Apple snapshots are stored",
+      "pass": true,
+      "detail": "2"
+    },
+    {
+      "name": "open the earlier snapshot",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "earlier snapshot shows its original price",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "earlier snapshot keeps INVEST",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "opening an older report makes zero calls",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "export control is present",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "export produces a Markdown file",
+      "pass": true,
+      "detail": "/tmp/investiq-downloads/investiq-aapl-2026-12-13.md"
+    },
+    {
+      "name": "export makes zero provider calls",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "brief uses the earlier price",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "brief does not leak the newer price",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "brief uses the earlier decision",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "brief lists company coverage with links",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "brief includes provenance",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "brief marks the first snapshot baseline",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "print control is present",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "print view renders",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "print view produces a PDF",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "print view makes zero provider calls",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "Microsoft research loads",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "Apple report reopens from the saved id",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "compare control is present",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "comparison view opens",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "comparison makes zero provider calls",
+      "pass": true,
+      "detail": "0 calls"
+    },
+    {
+      "name": "relative chart is rendered",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "comparison shows both companies",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "comparison shows retrieval time per column",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "comparison shows the AI decisions",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "relative chart explains the baseline",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "relative chart labels the period",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "NVIDIA research loads",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "AI outage is reported as an availability change",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "AI outage is not shown as INVEST to WATCHLIST",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "AI panel says unavailable",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "comparison survives missing history",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "missing history explains the chart gap",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "INR instrument loads",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "INR quote is shown in rupees",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "currency is stated per column",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "cross-currency differences are refused",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "watchlist renders on mobile without page overflow",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "mobile comparison keeps the page inside the viewport",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "mobile comparison keeps row labels on screen",
+      "pass": true,
+      "detail": ""
+    }
+  ],
+  "calls": {
+    "AAPL|finnhub-profile": 2,
+    "AAPL|finnhub-quote": 2,
+    "AAPL|finnhub-metric": 2,
+    "AAPL|finnhub-news": 2,
+    "AAPL|av-overview": 2,
+    "AAPL|av-quote": 2,
+    "AAPL|newsapi": 2,
+    "AAPL|av-history": 2,
+    "AAPL|nvidia": 2,
+    "MSFT|finnhub-profile": 1,
+    "MSFT|finnhub-quote": 1,
+    "MSFT|finnhub-metric": 1,
+    "MSFT|finnhub-news": 1,
+    "MSFT|av-overview": 1,
+    "MSFT|av-quote": 1,
+    "MSFT|newsapi": 1,
+    "MSFT|av-history": 1,
+    "MSFT|nvidia": 1,
+    "AAPL|finnhub-search": 3,
+    "NVDA|finnhub-profile": 2,
+    "NVDA|finnhub-quote": 2,
+    "NVDA|finnhub-metric": 2,
+    "NVDA|finnhub-news": 2,
+    "NVDA|av-overview": 2,
+    "NVDA|av-quote": 2,
+    "NVDA|newsapi": 2,
+    "NVDA|av-history": 2,
+    "NVDA|nvidia": 2,
+    "TCS.NS|finnhub-profile": 1,
+    "TCS.NS|finnhub-quote": 1,
+    "TCS.NS|finnhub-metric": 1,
+    "TCS.NS|finnhub-news": 1,
+    "TCS.NS|av-overview": 1,
+    "TCS.NS|av-quote": 1,
+    "TCS.NS|newsapi": 1,
+    "TCS.NS|av-history": 1,
+    "TCS.NS|nvidia": 1
+  }
+}

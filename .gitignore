@@ -130,3 +130,7 @@ dist
 # Mac files
 .DS_Store
 .freebuff/
+
+# Local agent tooling and generated video output
+.agents/
+brag-output/

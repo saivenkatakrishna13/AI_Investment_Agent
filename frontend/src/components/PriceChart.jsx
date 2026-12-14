@@ -1,154 +1,213 @@
-import React, { useState, useMemo } from 'react';
-import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
-import { LineChart as LineChartIcon, Info } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Area,
+  AreaChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import { LineChart as LineChartIcon } from 'lucide-react';
+import { formatDate, formatDayLabel } from '../lib/format';
 
-const PriceChart = ({ historicalData, historicalStatus, historicalReason }) => {
-  const [timeRange, setTimeRange] = useState('6M');
+const CANDIDATES = [
+  { key: '1M', label: '1M', days: 21 },
+  { key: '3M', label: '3M', days: 63 },
+  { key: '6M', label: '6M', days: 126 },
+];
 
-  const hasData = Array.isArray(historicalData) && historicalData.length > 0;
+function buildRanges(count) {
+  const ranges = CANDIDATES.filter((range) => range.days <= count).map(({ key, label, days }) => ({
+    key,
+    label,
+    days,
+  }));
+  if (ranges.length === 0 || ranges[ranges.length - 1].days < count) {
+    ranges.push({ key: 'ALL', label: 'All', days: count });
+  }
+  return ranges;
+}
 
-  // Filter available data based on selected range (1M ~ 21 trading days, 3M ~ 63 days, 6M ~ 126 days)
-  const filteredData = useMemo(() => {
-    if (!hasData) return [];
-    if (timeRange === '1M') return historicalData.slice(-21);
-    if (timeRange === '3M') return historicalData.slice(-63);
-    return historicalData;
-  }, [historicalData, timeRange, hasData]);
+function niceStep(span, count = 4) {
+  const raw = span / count;
+  if (!Number.isFinite(raw) || raw <= 0) return 1;
+  const magnitude = Math.pow(10, Math.floor(Math.log10(raw)));
+  const normalized = raw / magnitude;
+  const step = normalized >= 5 ? 10 : normalized >= 2 ? 5 : normalized >= 1 ? 2 : 1;
+  return step * magnitude;
+}
+
+function PriceTooltip({ active, payload, label, currencySymbol }) {
+  if (!active || !payload || payload.length === 0) return null;
+  const point = payload[0]?.payload;
+  if (!point) return null;
+
+  return (
+    <div className="surface px-3 py-2 text-xs">
+      <p className="text-[var(--muted)]">{formatDate(point.date ?? label)}</p>
+      <p className="num mt-0.5 text-sm font-semibold text-[var(--ink)]">
+        {currencySymbol}
+        {Number(point.price).toFixed(2)}
+      </p>
+    </div>
+  );
+}
+
+export default function PriceChart({ historicalData, historicalStatus, currencySymbol = '$' }) {
+  const points = useMemo(
+    () =>
+      (Array.isArray(historicalData) ? historicalData : [])
+        .filter((point) => point && Number.isFinite(point.price) && point.price > 0 && point.date)
+        .slice()
+        .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)),
+    [historicalData]
+  );
+
+  const ranges = useMemo(() => buildRanges(points.length), [points.length]);
+  const [rangeKey, setRangeKey] = useState(null);
+
+  useEffect(() => {
+    setRangeKey(null);
+  }, [points.length]);
+
+  const hasData = points.length > 1;
+  const rateLimited = historicalStatus === 'rate_limited';
 
   if (!hasData) {
-    const isRateLimited = historicalStatus === 'rate_limited';
-
     return (
-      <div className="p-6 rounded-2xl bg-white dark:bg-slate-900/60 border border-slate-200/90 dark:border-slate-800/80 shadow-sm mb-6 flex flex-col h-[380px]">
-        <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800/60">
+      <section className="surface p-4 sm:p-5" aria-labelledby="history-heading">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <LineChartIcon className="w-4 h-4 text-slate-400" />
-            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Price History
-            </h3>
+            <LineChartIcon aria-hidden="true" className="h-4 w-4 text-[var(--muted)]" />
+            <h2 id="history-heading" className="text-sm font-semibold text-[var(--ink)]">
+              Price history
+            </h2>
           </div>
-          <span className={`text-[11px] font-medium px-2 py-0.5 rounded-full border ${
-            isRateLimited 
-              ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20' 
-              : 'bg-slate-500/10 text-slate-600 dark:text-slate-400 border-slate-500/20'
-          }`}>
-            {isRateLimited ? 'Provider Limit Reached' : 'Data Unavailable'}
-          </span>
+          <span className="chip">{rateLimited ? 'Provider limit' : 'No data'}</span>
         </div>
-
-        <div className="flex-1 flex flex-col items-center justify-center text-center p-6 space-y-3">
-          <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400 dark:text-slate-500">
-            <Info className="w-6 h-6" />
-          </div>
-          <div className="max-w-md space-y-1">
-            <h4 className="text-sm font-semibold text-slate-800 dark:text-slate-200">
-              {isRateLimited ? 'Alpha Vantage Rate Limit' : 'Historical Data Unavailable'}
-            </h4>
-            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-              {historicalReason || (
-                isRateLimited
-                  ? 'Alpha Vantage free tier has reached its per-minute rate limit (25 req/day). Live price quote, fundamental metrics, and NVIDIA NIM AI synthesis remain fully active.'
-                  : 'Historical price action is currently unavailable for this ticker.'
-              )}
-            </p>
-          </div>
-        </div>
-      </div>
+        <p className="mt-3 text-sm font-medium text-[var(--ink-2)]">
+          Price history is temporarily unavailable.
+        </p>
+        <p className="mt-1 text-xs text-[var(--muted)]">
+          The latest quote and fundamentals above are unaffected. Try again later.
+        </p>
+      </section>
     );
   }
 
-  const prices = filteredData.map(d => d.price);
-  const minPrice = Math.min(...prices);
-  const maxPrice = Math.max(...prices);
-  const padding = (maxPrice - minPrice) * 0.08 || 5;
+  const activeRange = ranges.find((range) => range.key === rangeKey) || ranges[ranges.length - 1];
+  const visible = points.slice(-activeRange.days);
+  const prices = visible.map((point) => point.price);
+  const min = Math.min(...prices);
+  const max = Math.max(...prices);
+  const step = niceStep(max - min);
+  const lower = Math.floor(min / step) * step;
+  const upper = Math.ceil(max / step) * step;
+  const ticks = [];
+  for (let value = lower; value <= upper + step / 2; value += step) {
+    ticks.push(Number(value.toFixed(2)));
+  }
+
+  const firstDate = formatDate(visible[0].date);
+  const lastDate = formatDate(visible[visible.length - 1].date);
+  const latest = visible[visible.length - 1].price;
 
   return (
-    <div className="p-6 rounded-2xl bg-white dark:bg-slate-900/60 border border-slate-200/90 dark:border-slate-800/80 shadow-sm mb-6 flex flex-col h-[380px]">
-      {/* Chart Header & Controls */}
-      <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800/60 mb-4">
-        <div className="flex items-center gap-2">
-          <LineChartIcon className="w-4 h-4 text-emerald-500" />
-          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-            Historical Trend
-          </h3>
+    <section className="surface p-4 sm:p-5" aria-labelledby="history-heading">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-2">
+            <LineChartIcon aria-hidden="true" className="h-4 w-4 text-[var(--muted)]" />
+            <h2 id="history-heading" className="text-sm font-semibold text-[var(--ink)]">
+              Price history
+            </h2>
+          </div>
+          <p className="mt-1 text-[11px] text-[var(--muted)]">
+            Daily closes · {visible.length} points · {firstDate} – {lastDate}
+          </p>
         </div>
 
-        {/* Time Range Selector */}
-        <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800/80 p-0.5 rounded-lg border border-slate-200/60 dark:border-slate-700/60">
-          {['1M', '3M', '6M'].map((range) => (
-            <button
-              key={range}
-              onClick={() => setTimeRange(range)}
-              className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-all ${
-                timeRange === range
-                  ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
-                  : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
-              }`}
-            >
-              {range}
-            </button>
-          ))}
-        </div>
+        {ranges.length > 1 ? (
+          <div
+            className="flex items-center gap-0.5 rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-0.5"
+            role="group"
+            aria-label="Price history range"
+          >
+            {ranges.map((range) => {
+              const selected = range.key === activeRange.key;
+              return (
+                <button
+                  key={range.key}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => setRangeKey(range.key)}
+                  className={`rounded-[6px] px-2 py-1 text-[11px] font-semibold transition-colors ${
+                    selected
+                      ? 'bg-[var(--surface)] text-[var(--brand-ink)]'
+                      : 'text-[var(--muted)] hover:text-[var(--ink)]'
+                  }`}
+                >
+                  {range.label}
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
       </div>
 
-      {/* Area Chart Container */}
-      <div className="flex-1 w-full relative">
+      <div
+        className="mt-3 h-[300px] w-full rounded-lg"
+        role="img"
+        tabIndex={0}
+        aria-label={`Price history, ${activeRange.label}, ${visible.length} daily closes from ${firstDate} to ${lastDate}. Latest close ${currencySymbol}${latest.toFixed(2)}.`}
+      >
         <ResponsiveContainer width="100%" height="100%">
-          <AreaChart data={filteredData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+          <AreaChart data={visible} margin={{ top: 8, right: 12, left: 0, bottom: 0 }} accessibilityLayer>
             <defs>
-              <linearGradient id="chartGradient" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="5%" stopColor="#10b981" stopOpacity={0.3} />
-                <stop offset="95%" stopColor="#10b981" stopOpacity={0.0} />
+              <linearGradient id="investiq-price-fill" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="var(--brand)" stopOpacity={0.22} />
+                <stop offset="78%" stopColor="var(--brand)" stopOpacity={0.02} />
+                <stop offset="100%" stopColor="var(--brand)" stopOpacity={0} />
               </linearGradient>
             </defs>
-            <CartesianGrid strokeDasharray="3 3" stroke="currentColor" className="text-slate-200 dark:text-slate-800/60" vertical={false} />
-            <XAxis 
-              dataKey="date" 
-              tick={{ fontSize: 11 }}
-              className="text-slate-400 dark:text-slate-500"
+
+            <CartesianGrid vertical={false} stroke="var(--line)" strokeDasharray="3 5" />
+            <XAxis
+              dataKey="date"
+              tickFormatter={formatDayLabel}
+              tick={{ fill: 'var(--muted)', fontSize: 11 }}
+              tickLine={false}
+              axisLine={{ stroke: 'var(--line)' }}
+              minTickGap={44}
+              tickMargin={8}
+            />
+            <YAxis
+              domain={[lower, upper]}
+              ticks={ticks}
+              tickFormatter={(value) => `${currencySymbol}${Math.round(value)}`}
+              tick={{ fill: 'var(--muted)', fontSize: 11 }}
               tickLine={false}
               axisLine={false}
-              tickFormatter={(tick) => {
-                const d = new Date(tick);
-                return `${d.getMonth() + 1}/${d.getDate()}`;
-              }}
-              minTickGap={35}
+              width={52}
             />
-            <YAxis 
-              domain={[minPrice - padding, maxPrice + padding]} 
-              tick={{ fontSize: 11 }}
-              className="text-slate-400 dark:text-slate-500"
-              tickLine={false}
-              axisLine={false}
-              tickFormatter={(tick) => `$${tick.toFixed(0)}`}
+            <Tooltip
+              content={<PriceTooltip currencySymbol={currencySymbol} />}
+              cursor={{ stroke: 'var(--line-strong)', strokeDasharray: '4 4' }}
             />
-            <Tooltip 
-              contentStyle={{
-                backgroundColor: 'rgba(15, 23, 42, 0.92)', 
-                backdropFilter: 'blur(12px)',
-                borderRadius: '10px', 
-                border: '1px solid rgba(255, 255, 255, 0.1)', 
-                boxShadow: '0 12px 24px -4px rgba(0, 0, 0, 0.3)',
-                color: '#f8fafc',
-                fontSize: '12px',
-                padding: '8px 12px'
-              }}
-              formatter={(value) => [`$${parseFloat(value).toFixed(2)}`, 'Price']}
-              labelStyle={{ color: '#94a3b8', marginBottom: '2px', fontWeight: 500 }}
-            />
-            <Area 
-              type="monotone" 
-              dataKey="price" 
-              stroke="#10b981" 
+            <Area
+              type="monotone"
+              dataKey="price"
+              stroke="var(--brand)"
               strokeWidth={2}
-              fillOpacity={1}
-              fill="url(#chartGradient)"
+              fill="url(#investiq-price-fill)"
+              isAnimationActive={false}
+              dot={false}
+              activeDot={{ r: 4, strokeWidth: 2, fill: 'var(--canvas)' }}
             />
           </AreaChart>
         </ResponsiveContainer>
       </div>
-    </div>
+    </section>
   );
-};
-
-export default PriceChart;
+}
