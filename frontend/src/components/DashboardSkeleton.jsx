@@ -5,13 +5,9 @@ function Bar({ className = '' }) {
 }
 
 /** Mirrors the real dashboard: company row, six metrics, wide chart, AI panel, coverage. */
-export default function DashboardSkeleton({ message }) {
+export default function DashboardSkeleton() {
   return (
     <div className="animate-pulse motion-reduce:animate-none" aria-hidden="true">
-      {message ? (
-        <p className="mb-4 text-center text-xs font-medium text-[var(--muted)]">{message}</p>
-      ) : null}
-
       <div className="flex flex-col gap-6 md:flex-row md:items-start md:justify-between">
         <div className="space-y-2">
           <Bar className="h-5 w-16" />

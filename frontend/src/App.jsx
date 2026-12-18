@@ -7,6 +7,7 @@ import DashboardSkeleton from './components/DashboardSkeleton';
 import ErrorState from './components/ErrorState';
 import Landing from './components/Landing';
 import PrintView from './components/PrintView';
+import RequestStatus from './components/RequestStatus';
 import WatchlistView from './components/WatchlistView';
 import { researchCompany } from './lib/api';
 import { SearchError } from './lib/errors';
@@ -22,7 +23,17 @@ const THEME_KEY = 'investiq-theme';
 const REQUEST_TIMEOUT_MS = 95000;
 const MAX_ATTEMPTS = 3;
 
-const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+function waitForRetry(ms, signal) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(finish, ms);
+    function finish() {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', finish);
+      resolve();
+    }
+    signal.addEventListener('abort', finish);
+  });
+}
 
 function useReportMotion(enabled, view) {
   const main = useRef(null);
@@ -60,16 +71,11 @@ export default function App() {
   const [report, setReport] = useState(null);
   const [error, setError] = useState(null);
   const [refreshError, setRefreshError] = useState(null);
-  const [refreshing, setRefreshing] = useState(false);
-  const [refreshingKey, setRefreshingKey] = useState(null);
-  const [notice, setNotice] = useState(null);
+  const [pending, setPending] = useState(null);
   const [announcement, setAnnouncement] = useState('');
-  const [lastTicker, setLastTicker] = useState('');
 
-  const requestIdRef = useRef(0);
-  const abortRef = useRef(null);
+  const requestRef = useRef(null);
   const reportRef = useRef(null);
-  const demoRanRef = useRef(false);
 
   const storeState = useSyncExternalStore(store.subscribe, store.getState, store.getState);
   const { path, params } = useHashRoute();
@@ -84,31 +90,36 @@ export default function App() {
     }
   }, [theme]);
 
-  useEffect(() => () => abortRef.current?.abort(), []);
+  useEffect(() => () => {
+    requestRef.current?.controller.abort();
+    requestRef.current = null;
+  }, []);
 
   const toggleTheme = useCallback(() => {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   }, []);
 
   /** Runs one research request. Returns true when fresh data was stored. */
-  const runSearch = useCallback(async (rawTerm) => {
+  const runSearch = useCallback(async (rawTerm, watchlistKey = null) => {
     const term = String(rawTerm || '').trim();
-    if (!term) return false;
+    if (!term || requestRef.current?.term === term) return false;
 
     const keepReport = Boolean(reportRef.current);
-    const requestId = requestIdRef.current + 1;
-    requestIdRef.current = requestId;
-    abortRef.current?.abort();
+    const refresh = Boolean(watchlistKey) || term.toUpperCase() === reportRef.current?.symbol;
+    requestRef.current?.controller.abort();
+    const controller = new AbortController();
+    const request = { term, controller };
+    requestRef.current = request;
+    const progress = { term, watchlistKey, refresh, startedAt: performance.now() };
+    setPending(progress);
 
     setQuery(term);
     setPhase(keepReport ? 'ready' : 'loading');
-    setRefreshing(keepReport);
     setError(null);
     setRefreshError(null);
-    setNotice(null);
     setAnnouncement(`Loading research for ${term}.`);
 
-    const stale = () => requestIdRef.current !== requestId;
+    const stale = () => requestRef.current !== request;
     let timedOut = false;
 
     try {
@@ -117,8 +128,9 @@ export default function App() {
       for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
         if (stale()) return false;
 
-        const controller = new AbortController();
-        abortRef.current = controller;
+        if (attempt > 1) {
+          setPending({ ...progress, retry: `Attempt ${attempt} of ${MAX_ATTEMPTS}` });
+        }
         const timer = setTimeout(() => {
           timedOut = true;
           controller.abort();
@@ -126,13 +138,11 @@ export default function App() {
 
         try {
           data = await researchCompany(term, { signal: controller.signal });
-          clearTimeout(timer);
           break;
         } catch (err) {
-          clearTimeout(timer);
           if (stale()) return false;
 
-          if (err.name === 'AbortError' && timedOut) {
+          if (timedOut) {
             throw new SearchError('The request took too long. The server may still be starting up.', {
               timedOut: true,
               retryable: false,
@@ -141,15 +151,11 @@ export default function App() {
           if (err.name === 'AbortError') return false;
 
           if (!err.retryable || attempt === MAX_ATTEMPTS) throw err;
-
-          setNotice(
-            attempt === 1
-              ? 'Waking the analysis server. This can take up to a minute.'
-              : `Still connecting. Retry ${attempt + 1} of ${MAX_ATTEMPTS}.`
-          );
-          await wait(attempt * 2500);
-          if (stale()) return false;
+        } finally {
+          clearTimeout(timer);
         }
+        setPending({ ...progress, retry: 'Retrying shortly' });
+        await waitForRetry(attempt * 2500, controller.signal);
       }
 
       if (stale()) return false;
@@ -159,10 +165,7 @@ export default function App() {
       if (!snapshot) throw new SearchError('The response has no instrument identity, so it cannot be saved.');
 
       setReport({ ...snapshot, origin: 'live' });
-      setLastTicker(snapshot.symbol || term);
       setPhase('ready');
-      setRefreshing(false);
-      setNotice(null);
       navigate('/company');
 
       const price = data.financialMetrics?.currentPrice;
@@ -178,8 +181,6 @@ export default function App() {
         err instanceof SearchError
           ? err.message
           : 'Something went wrong while fetching the analysis. Please try again.';
-      setRefreshing(false);
-
       if (keepReport) {
         setRefreshError(message);
         setPhase('ready');
@@ -187,20 +188,23 @@ export default function App() {
         return false;
       }
 
-      setError({ message, timedOut: err.timedOut || timedOut });
+      setError({ message, term, timedOut: err.timedOut || timedOut });
       setPhase('error');
-      setNotice(null);
       setAnnouncement(`Search failed. ${message}`);
       return false;
+    } finally {
+      if (!stale()) {
+        requestRef.current = null;
+        setPending(null);
+      }
     }
   }, []);
 
   // Dev-only deep link for design QA: /?demo=__apple (fixtures must be on).
   useEffect(() => {
-    if (!import.meta.env.DEV || demoRanRef.current) return;
+    if (!import.meta.env.DEV) return;
     const demo = new URLSearchParams(window.location.search).get('demo');
     if (!demo) return;
-    demoRanRef.current = true;
     const key = demo.startsWith('__') ? demo : `__${demo}`;
     runSearch(key);
     setQuery(key === '__fail' ? 'Apple' : 'AAPL');
@@ -222,19 +226,25 @@ export default function App() {
     if (activeSymbol) setQuery(activeSymbol);
   }, [activeSymbol, activeReport?.id]);
 
+  const cancelRequest = useCallback(() => {
+    requestRef.current?.controller.abort();
+    requestRef.current = null;
+    setPending(null);
+    setPhase(report ? 'ready' : 'idle');
+    setQuery(activeSymbol || '');
+    setAnnouncement('Research cancelled.');
+  }, [activeSymbol, report]);
+
   const goHome = useCallback(() => {
-    requestIdRef.current += 1;
-    abortRef.current?.abort();
+    cancelRequest();
     setPhase('idle');
     setReport(null);
     setError(null);
     setRefreshError(null);
-    setRefreshing(false);
-    setNotice(null);
     setQuery('');
     setAnnouncement('Search cleared.');
     navigate('/');
-  }, []);
+  }, [cancelRequest]);
 
   const previous = activeReport
     ? store.getPreviousSnapshot(activeReport.key, activeReport.id)
@@ -280,15 +290,6 @@ export default function App() {
       navigate(`/compare?symbols=${unique.map(encodeURIComponent).join(',')}`);
     },
     [watchlist]
-  );
-
-  const handleRefreshEntry = useCallback(
-    async (entry) => {
-      setRefreshingKey(entry.key);
-      await runSearch(entry.latest.symbol);
-      setRefreshingKey(null);
-    },
-    [runSearch]
   );
 
   const handleOpenSnapshot = useCallback((snapshot) => {
@@ -349,7 +350,11 @@ export default function App() {
       onCompare={navCompare}
       active={isWatchlistView ? 'watchlist' : isCompareView ? 'compare' : undefined}
       watchlistCount={storeState.watchlist.length}
-    />
+    >
+      {pending && (
+        <RequestStatus key={pending.startedAt} {...pending} onCancel={cancelRequest} />
+      )}
+    </AppHeader>
   );
 
   return (
@@ -373,16 +378,22 @@ export default function App() {
         className={showLanding ? 'landing-main' : 'mx-auto w-full max-w-page px-4 pb-16 pt-8 sm:px-6'}
       >
         {showLanding && <Landing query={query} onValueChange={setQuery} onSubmit={runSearch} />}
+        {(isWatchlistView || isCompareView) && error && (
+          <div className="surface mb-5 flex flex-wrap items-center justify-between gap-3 p-4">
+            <p className="text-sm [overflow-wrap:anywhere]">{error.term} · {error.message}</p>
+            <button type="button" className="btn" onClick={() => runSearch(error.term)}>Try again</button>
+          </div>
+        )}
         {isWatchlistView ? (
           <WatchlistView
             entries={watchlist}
             onOpen={(entry) => handleOpenSnapshot(entry.latest)}
-            onRefresh={handleRefreshEntry}
+            onRefresh={(entry) => runSearch(entry.latest.symbol, entry.key)}
             onRemove={handleRemoveEntry}
             onCompare={(entries) => {
               navigate(`/compare?symbols=${entries.map((entry) => encodeURIComponent(entry.latest.symbol)).join(',')}`);
             }}
-            refreshingKey={refreshingKey}
+            refreshingKey={pending?.watchlistKey}
             storageOk={store.storageIsPersistent()}
           />
         ) : null}
@@ -420,7 +431,7 @@ export default function App() {
 
           {!showLanding && !isWatchlistView && !isCompareView ? (
             <>
-              {!savedId && phase === 'loading' ? <DashboardSkeleton message={notice} /> : null}
+              {!savedId && phase === 'loading' ? <DashboardSkeleton /> : null}
 
               {(savedId || phase === 'ready') && activeReport ? (
                 <Dashboard
@@ -429,7 +440,7 @@ export default function App() {
                   saved={saved}
                   onToggleSave={toggleSave}
                   onRefresh={() => runSearch(activeReport.symbol)}
-                  refreshing={refreshing}
+                  refreshing={Boolean(pending?.refresh)}
                   refreshError={refreshError}
                   onExport={handleExport}
                   onPrint={handlePrint}
@@ -442,7 +453,7 @@ export default function App() {
                 <ErrorState
                   message={error.message}
                   timedOut={error.timedOut}
-                  onRetry={() => runSearch(lastTicker || query)}
+                  onRetry={() => runSearch(error.term)}
                   onHome={goHome}
                 />
               ) : null}

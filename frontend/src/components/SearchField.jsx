@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { ArrowRight, Loader2, Search, X } from 'lucide-react';
 import { searchSymbols } from '../lib/api';
+import RequestStatus from './RequestStatus';
 
 /**
  * One combobox component for both views: the hero copy and the compact header.
@@ -25,6 +26,7 @@ export default function SearchField({
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
   const [state, setState] = useState('idle'); // idle | typing | ready | empty | error
+  const [lookupStart, setLookupStart] = useState(null);
   const [live, setLive] = useState('');
 
   const hero = variant === 'hero';
@@ -63,6 +65,7 @@ export default function SearchField({
 
   useEffect(() => {
     const term = value.trim();
+    setLookupStart(null);
 
     if (term.length < 2) {
       setSuggestions([]);
@@ -89,6 +92,7 @@ export default function SearchField({
     setState('typing');
 
     const timer = window.setTimeout(async () => {
+      if (requestIdRef.current !== requestId) return;
       // A value set by the app (opening a saved report) must not fire a provider
       // request; suggestions belong to the user's own typing.
       if (document.activeElement !== inputRef.current) {
@@ -98,6 +102,7 @@ export default function SearchField({
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
+      setLookupStart(performance.now());
 
       try {
         const results = await searchSymbols(term, { signal: controller.signal });
@@ -149,6 +154,7 @@ export default function SearchField({
       return;
     }
     if (event.key === 'Escape') {
+      if (state === 'typing') commit();
       if (open) {
         event.preventDefault();
         closeList();
@@ -175,7 +181,9 @@ export default function SearchField({
     <div
       className={`search-field ${hero ? 'search-hero' : 'search-compact'}`}
       onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget)) closeList();
+        if (event.currentTarget.contains(event.relatedTarget)) return;
+        if (showTyping) commit();
+        else closeList();
       }}
     >
       <div className="search-bar">
@@ -257,6 +265,10 @@ export default function SearchField({
       <span role="status" aria-live="polite" className="sr-only">
         {live}
       </span>
+
+      {showTyping && lookupStart !== null && (
+        <RequestStatus key={lookupStart} startedAt={lookupStart} suggestions />
+      )}
 
       {open && suggestions.length > 0 ? (
         <ul

@@ -13,6 +13,7 @@ export default function AppHeader({
   onCompare,
   active,
   watchlistCount = 0,
+  children,
 }) {
   const dark = theme === 'dark';
 
@@ -57,6 +58,7 @@ export default function AppHeader({
           {dark ? <Sun aria-hidden="true" size={18} /> : <Moon aria-hidden="true" size={18} />}
         </button>
       </div>
+      {children}
     </header>
   );
 }
