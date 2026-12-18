@@ -32,16 +32,10 @@ export default function ChangesPanel({ current, previous, onOpenLatest }) {
 
   if (!previous) {
     return (
-      <section className="surface p-4" aria-labelledby="changes-heading">
-        <div className="flex items-center gap-2">
-          <Clock aria-hidden="true" className="h-3.5 w-3.5 text-[var(--brand-ink)]" />
-          <h2 id="changes-heading" className="text-sm font-semibold text-[var(--ink)]">
-            What changed since my last research
-          </h2>
-        </div>
-        <p className="mt-2 text-sm leading-relaxed text-[var(--ink-2)]">
-          <span className="font-semibold text-[var(--ink)]">First snapshot saved.</span> Refresh this company
-          later to see what changed.
+      <section className="flex items-start gap-2" aria-label="Snapshot history">
+        <Clock aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-[var(--brand)]" />
+        <p className="text-[13px] leading-relaxed text-[var(--ink-2)]">
+          <span className="font-semibold text-[var(--ink)]">First snapshot saved.</span> Refresh later to see what changed.
         </p>
       </section>
     );

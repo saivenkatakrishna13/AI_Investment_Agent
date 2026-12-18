@@ -9,7 +9,7 @@ function Value({ value }) {
     );
   }
   return (
-    <span className="num text-[15px] font-semibold leading-tight text-[var(--ink)] [overflow-wrap:anywhere]">
+    <span className="num text-xl font-semibold leading-tight tracking-tight text-[var(--ink)] [overflow-wrap:anywhere]">
       {value}
     </span>
   );
@@ -17,12 +17,22 @@ function Value({ value }) {
 
 function Metric({ label, hint, children }) {
   return (
-    <div className="min-w-0 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-3.5">
+    <div className="metric spotlight">
       <p className="label">{label}</p>
-      <div className="mt-1.5">{children}</div>
+      <div className="mt-2">{children}</div>
       {hint ? <p className="mt-1 text-[11px] leading-snug text-[var(--muted)]">{hint}</p> : null}
     </div>
   );
+}
+
+// React Bits' SpotlightCard pattern, delegated across the strip so pointer
+// movement only repaints the card under the pointer.
+function followPointer(event) {
+  const tile = event.target.closest('.spotlight');
+  if (!tile || event.pointerType !== 'mouse') return;
+  const rect = tile.getBoundingClientRect();
+  tile.style.setProperty('--spot-x', (event.clientX - rect.left) + 'px');
+  tile.style.setProperty('--spot-y', (event.clientY - rect.top) + 'px');
 }
 
 export default function MetricsStrip({ metrics }) {
@@ -35,14 +45,14 @@ export default function MetricsStrip({ metrics }) {
     <section aria-labelledby="fundamentals-heading">
       <div className="flex items-baseline justify-between gap-3">
         <h2 id="fundamentals-heading" className="text-sm font-semibold text-[var(--ink)]">
-          What explains the valuation
+          Key metrics
         </h2>
         <span className="text-[11px] text-[var(--muted)]">
-          {metrics.currency ? `Reported in ${metrics.currency}` : 'Trailing twelve months'}
+          {metrics.currency ? `Reported in ${metrics.currency}` : ''}
         </span>
       </div>
 
-      <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+      <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6" onPointerMove={followPointer}>
         <Metric label="Market cap" hint="Total equity value">
           <Value value={metrics.marketCap} />
         </Metric>
@@ -55,7 +65,7 @@ export default function MetricsStrip({ metrics }) {
           <Value value={metrics.eps} />
         </Metric>
 
-        <Metric label="Day range" hint="Session low and high">
+        <Metric label="Day range">
           {isUnavailable(low) && isUnavailable(high) ? (
             <Value value={undefined} />
           ) : (

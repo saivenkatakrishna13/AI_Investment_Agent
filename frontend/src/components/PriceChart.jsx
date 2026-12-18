@@ -90,7 +90,7 @@ export default function PriceChart({ historicalData, historicalStatus, currencyS
           Price history is temporarily unavailable.
         </p>
         <p className="mt-1 text-xs text-[var(--muted)]">
-          The latest quote and fundamentals above are unaffected. Try again later.
+          Try again later to see daily closing prices.
         </p>
       </section>
     );
@@ -118,8 +118,8 @@ export default function PriceChart({ historicalData, historicalStatus, currencyS
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <div className="flex items-center gap-2">
-            <LineChartIcon aria-hidden="true" className="h-4 w-4 text-[var(--muted)]" />
-            <h2 id="history-heading" className="text-sm font-semibold text-[var(--ink)]">
+            <LineChartIcon aria-hidden="true" className="h-4 w-4 text-[var(--brand)]" />
+            <h2 id="history-heading" className="text-base font-semibold text-[var(--ink)]">
               Price history
             </h2>
           </div>
@@ -142,9 +142,9 @@ export default function PriceChart({ historicalData, historicalStatus, currencyS
                   type="button"
                   aria-pressed={selected}
                   onClick={() => setRangeKey(range.key)}
-                  className={`rounded-[6px] px-2 py-1 text-[11px] font-semibold transition-colors ${
+                  className={`rounded-[6px] px-3 py-2 text-xs font-semibold transition-colors ${
                     selected
-                      ? 'bg-[var(--surface)] text-[var(--brand-ink)]'
+                      ? 'bg-[var(--brand-soft)] text-[var(--brand-ink)]'
                       : 'text-[var(--muted)] hover:text-[var(--ink)]'
                   }`}
                 >

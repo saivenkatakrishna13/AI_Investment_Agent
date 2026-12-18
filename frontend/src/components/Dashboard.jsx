@@ -41,7 +41,7 @@ export default function Dashboard({
 
   const actions = (
     <>
-      <button type="button" className="btn" aria-pressed={saved} onClick={onToggleSave}>
+      <button type="button" className="btn btn-primary" aria-pressed={saved} onClick={onToggleSave}>
         {saved ? (
           <BookmarkCheck aria-hidden="true" className="h-3.5 w-3.5" />
         ) : (
@@ -70,7 +70,7 @@ export default function Dashboard({
 
   return (
     <div className="space-y-5 sm:space-y-6">
-      <CompanyRow company={result.company} metrics={metrics} actions={actions} />
+      <CompanyRow company={result.company} metrics={metrics} actions={actions} savedView={isSavedView} />
 
       {isSavedView ? (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--line)] bg-[var(--surface-2)] px-3 py-2 text-xs text-[var(--ink-2)]">

@@ -1,4 +1,4 @@
-import { ChevronDown, Info, ShieldAlert } from 'lucide-react';
+import { ChevronDown, Info, ShieldAlert, Sparkles } from 'lucide-react';
 
 const DECISIONS = {
   INVEST: {
@@ -76,8 +76,7 @@ export default function AIAnalysis({ analysis }) {
           Analysis unavailable
         </h2>
         <p className="mt-2 text-xs leading-relaxed text-[var(--ink-2)]">
-          The written assessment could not be generated for this request. The quote, fundamentals and
-          coverage on this page are live data and are not affected.
+          The model could not generate an assessment. You can still review the available company data.
         </p>
         <p className="mt-3 flex items-start gap-1.5 text-[11px] leading-relaxed text-[var(--muted)]">
           <Info aria-hidden="true" className="mt-[1px] h-3 w-3 shrink-0" />
@@ -88,13 +87,14 @@ export default function AIAnalysis({ analysis }) {
   }
 
   return (
-    <section className="surface p-4 sm:p-5" aria-labelledby="ai-heading">
+    <section className="surface assessment p-4 sm:p-5" aria-labelledby="ai-heading">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <p className="label">AI assessment</p>
-          <h2 id="ai-heading" className="mt-1 text-base font-semibold text-[var(--ink)]">
-            {provider || 'Model verdict'}
+          <h2 id="ai-heading" className="flex items-center gap-2 text-base font-semibold text-[var(--ink)]">
+            <Sparkles className="text-[var(--brand)]" size={17} aria-hidden="true" />
+            AI assessment
           </h2>
+          {provider && <p className="mt-1 text-xs text-[var(--muted)]">{provider}</p>}
         </div>
         {decision ? (
           <span
@@ -116,7 +116,7 @@ export default function AIAnalysis({ analysis }) {
         {confidence !== null ? (
           <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
             <div
-              className="h-full rounded-full"
+              className="confidence-bar h-full rounded-full"
               style={{
                 width: `${Math.min(100, Math.max(0, confidence))}%`,
                 background: 'var(--brand)',
@@ -127,7 +127,7 @@ export default function AIAnalysis({ analysis }) {
       </div>
 
       {analysis.summary ? (
-        <p className="mt-4 text-[13px] leading-relaxed text-[var(--ink-2)]">{analysis.summary}</p>
+        <p className="mt-4 text-sm leading-relaxed text-[var(--ink-2)]">{analysis.summary}</p>
       ) : null}
 
       <div className="mt-4 space-y-3">

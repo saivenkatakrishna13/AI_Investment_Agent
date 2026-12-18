@@ -1,4 +1,4 @@
-import { ArrowDownRight, ArrowUpRight, Minus } from 'lucide-react';
+import { ArrowDownRight, ArrowUpRight, Building2, Minus } from 'lucide-react';
 import { isUnavailable, signOf, splitChange } from '../lib/format';
 
 function ChangeChip({ value, label }) {
@@ -28,7 +28,7 @@ function ChangeChip({ value, label }) {
   );
 }
 
-export default function CompanyRow({ company, metrics, actions }) {
+export default function CompanyRow({ company, metrics, actions, savedView }) {
   const symbol = company?.symbol || '';
   const name = company?.name || symbol || 'Unknown company';
   const exchange = company?.exchange;
@@ -37,27 +37,29 @@ export default function CompanyRow({ company, metrics, actions }) {
   const priceUnavailable = isUnavailable(price);
 
   return (
-    <section aria-labelledby="company-name" className="flex flex-col gap-6 md:flex-row md:items-start md:justify-between">
-      <div className="min-w-0">
-        <div className="flex flex-wrap items-center gap-2">
-          {symbol ? (
-            <span className="num chip chip-brand text-[11px] font-bold tracking-[0.08em]">{symbol}</span>
-          ) : null}
-          {exchange ? <span className="text-xs text-[var(--muted)]">{exchange}</span> : null}
+    <section aria-labelledby="company-name" className="company-overview">
+      <div className="flex min-w-0 items-center gap-4">
+        <div className="company-icon" aria-hidden="true">
+          {['AAPL', 'MSFT', 'NVDA'].includes(symbol) ? (
+            <span className={'ticker-icon ticker-' + symbol} />
+          ) : <Building2 size={26} />}
         </div>
-
-        <h1
-          id="company-name"
-          className="mt-2 text-[1.75rem] font-semibold leading-tight tracking-[-0.03em] text-[var(--ink)] sm:text-[2.1rem]"
-        >
-          {name}
-        </h1>
-        <p className="mt-1 text-xs text-[var(--muted)]">Latest quote</p>
-
-        {actions ? <div className="mt-3 flex flex-wrap items-center gap-2">{actions}</div> : null}
+        <div className="min-w-0">
+          <h1
+            id="company-name"
+            className="text-[1.75rem] font-semibold leading-tight tracking-[-0.04em] [overflow-wrap:anywhere] sm:text-[2.1rem]"
+          >
+            {name}
+          </h1>
+          <div className="mt-1.5 flex flex-wrap items-center gap-2">
+            {symbol && <span className="num chip chip-brand">{symbol}</span>}
+            {exchange && <span className="text-xs text-[var(--muted)]">{exchange}</span>}
+          </div>
+        </div>
       </div>
 
-      <div className="shrink-0 md:text-right">
+      <div className="company-quote">
+        <p className="label mb-2">{savedView ? 'Saved quote' : 'Latest quote'}</p>
         <p
           className={`num text-[2.5rem] font-semibold leading-none tracking-[-0.035em] sm:text-[3rem] ${
             priceUnavailable ? 'text-[var(--muted)]' : 'text-[var(--ink)]'
@@ -76,6 +78,7 @@ export default function CompanyRow({ company, metrics, actions }) {
           )}
         </div>
       </div>
+      <div className="company-actions flex flex-wrap items-center gap-2">{actions}</div>
     </section>
   );
 }

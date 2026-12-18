@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { gsap } from 'gsap';
+import Lenis from 'lenis';
+import 'lenis/dist/lenis.css';
 import AppHeader from './components/AppHeader';
-import CompareView from './components/CompareView';
-import Dashboard from './components/Dashboard';
 import DashboardSkeleton from './components/DashboardSkeleton';
 import ErrorState from './components/ErrorState';
 import Landing from './components/Landing';
@@ -14,11 +15,37 @@ import { navigate, useHashRoute } from './lib/router';
 import { formatDateTime } from './lib/metrics';
 import * as store from './lib/watchlist';
 
+const Dashboard = lazy(() => import('./components/Dashboard'));
+const CompareView = lazy(() => import('./components/CompareView'));
+
 const THEME_KEY = 'investiq-theme';
 const REQUEST_TIMEOUT_MS = 95000;
 const MAX_ATTEMPTS = 3;
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function useReportMotion(enabled, view) {
+  const main = useRef(null);
+  useLayoutEffect(() => {
+    if (!enabled) return;
+    window.scrollTo({ top: 0, behavior: 'instant' });
+    const media = gsap.matchMedia();
+    media.add('(prefers-reduced-motion: no-preference)', () => {
+      gsap.from(main.current, { y: 10, opacity: 0.35, duration: 0.32, ease: 'power2.out', clearProps: 'transform,opacity' });
+    });
+    media.add('(min-width: 900px) and (pointer: fine) and (prefers-reduced-motion: no-preference)', () => {
+      const scroll = new Lenis({ lerp: 0.19, allowNestedScroll: true });
+      const tick = (seconds) => scroll.raf(seconds * 1000);
+      gsap.ticker.add(tick);
+      return () => {
+        gsap.ticker.remove(tick);
+        scroll.destroy();
+      };
+    });
+    return () => media.revert();
+  }, [enabled, view]);
+  return main;
+}
 
 export default function App() {
   const [theme, setTheme] = useState(() => {
@@ -46,10 +73,6 @@ export default function App() {
 
   const storeState = useSyncExternalStore(store.subscribe, store.getState, store.getState);
   const { path, params } = useHashRoute();
-
-  useEffect(() => {
-    reportRef.current = report;
-  }, [report]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
@@ -191,6 +214,10 @@ export default function App() {
   const activeReport = savedId ? savedReport : path === '/company' ? report : null;
   const activeSymbol = activeReport?.symbol;
 
+  useLayoutEffect(() => {
+    reportRef.current = activeReport;
+  }, [activeReport]);
+
   useEffect(() => {
     if (activeSymbol) setQuery(activeSymbol);
   }, [activeSymbol, activeReport?.id]);
@@ -292,9 +319,11 @@ export default function App() {
     !printId &&
     !isWatchlistView &&
     !isCompareView &&
-    !report &&
+    !activeReport &&
     phase !== 'error' &&
     phase !== 'loading';
+
+  const main = useReportMotion(!showLanding && !printId && phase !== 'loading', savedId || activeSymbol || path);
 
   if (printId) {
     const printReport = store.getSnapshotById(printId);
@@ -307,8 +336,9 @@ export default function App() {
     );
   }
 
-  const header = showLanding ? null : (
+  const header = (
     <AppHeader
+      landing={showLanding}
       query={query}
       onValueChange={setQuery}
       onSubmit={runSearch}
@@ -323,36 +353,26 @@ export default function App() {
   );
 
   return (
-    <div className="min-h-screen bg-[var(--canvas)] text-[var(--ink)]">
+    <div className={showLanding ? 'landing' : 'workspace'}>
       <a
         href="#main"
+        onClick={(event) => {
+          event.preventDefault();
+          main.current?.focus();
+        }}
         className="sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-3 focus:z-50 focus:rounded-md focus:bg-[var(--surface)] focus:px-3 focus:py-2 focus:text-sm focus:font-semibold"
       >
         Skip to content
       </a>
 
-      {showLanding ? (
-        <Landing
-          query={query}
-          onValueChange={setQuery}
-          onSubmit={runSearch}
-          theme={theme}
-          onToggleTheme={toggleTheme}
-          onWatchlist={() => navigate('/watchlist')}
-          watchlistCount={storeState.watchlist.length}
-        />
-      ) : (
-        header
-      )}
-
+      {header}
       <main
         id="main"
-        className={
-          showLanding
-            ? 'sr-only'
-            : `mx-auto w-full px-4 pb-16 pt-6 sm:px-6 ${isCompareView || isWatchlistView ? 'max-w-page' : 'max-w-page'}`
-        }
+        ref={main}
+        tabIndex={-1}
+        className={showLanding ? 'landing-main' : 'mx-auto w-full max-w-page px-4 pb-16 pt-8 sm:px-6'}
       >
+        {showLanding && <Landing query={query} onValueChange={setQuery} onSubmit={runSearch} />}
         {isWatchlistView ? (
           <WatchlistView
             entries={watchlist}
@@ -367,39 +387,25 @@ export default function App() {
           />
         ) : null}
 
-        {isCompareView ? (
-          <CompareView
-            snapshots={compareSnapshots}
-            addable={addable}
-            onAdd={(symbol) => {
-              const next = [...new Set([...compareSymbols, symbol])].slice(0, 3);
-              navigate(`/compare?symbols=${next.map(encodeURIComponent).join(',')}`);
-            }}
-            onRemoveSymbol={(symbol) => {
-              const next = compareSymbols.filter((item) => item !== symbol);
-              navigate(`/compare${next.length ? `?symbols=${next.map(encodeURIComponent).join(',')}` : ''}`);
-            }}
-            onOpenReport={(column) => handleOpenSnapshot(column)}
-            onBack={() => navigate('/watchlist')}
-          />
-        ) : null}
-
-        {!isWatchlistView && !isCompareView && savedId ? (
-          activeReport ? (
-            <Dashboard
-              report={activeReport}
-              previous={previous}
-              saved={saved}
-              onToggleSave={toggleSave}
-              onRefresh={() => runSearch(activeReport.symbol)}
-              refreshing={refreshing}
-              refreshError={refreshError}
-              onExport={handleExport}
-              onPrint={handlePrint}
-              onCompare={() => openCompare(activeReport.symbol)}
-              onOpenEarlier={previous ? () => handleOpenSnapshot(previous) : null}
+        <Suspense fallback={<DashboardSkeleton />}>
+          {isCompareView ? (
+            <CompareView
+              snapshots={compareSnapshots}
+              addable={addable}
+              onAdd={(symbol) => {
+                const next = [...new Set([...compareSymbols, symbol])].slice(0, 3);
+                navigate(`/compare?symbols=${next.map(encodeURIComponent).join(',')}`);
+              }}
+              onRemoveSymbol={(symbol) => {
+                const next = compareSymbols.filter((item) => item !== symbol);
+                navigate(`/compare${next.length ? `?symbols=${next.map(encodeURIComponent).join(',')}` : ''}`);
+              }}
+              onOpenReport={(column) => handleOpenSnapshot(column)}
+              onBack={() => navigate('/watchlist')}
             />
-          ) : (
+          ) : null}
+
+          {savedId && !activeReport && (
             <div className="surface mx-auto max-w-lg p-6 text-center">
               <p className="text-sm font-semibold text-[var(--ink)]">That saved report is not in this browser.</p>
               <p className="mt-1 text-sm text-[var(--muted)]">
@@ -410,39 +416,39 @@ export default function App() {
                 Open watchlist
               </button>
             </div>
-          )
-        ) : null}
+          )}
 
-        {!isWatchlistView && !isCompareView && !savedId ? (
-          <>
-            {phase === 'loading' ? <DashboardSkeleton message={notice} /> : null}
+          {!showLanding && !isWatchlistView && !isCompareView ? (
+            <>
+              {!savedId && phase === 'loading' ? <DashboardSkeleton message={notice} /> : null}
 
-            {phase === 'ready' && activeReport ? (
-              <Dashboard
-                report={activeReport}
-                previous={previous}
-                saved={saved}
-                onToggleSave={toggleSave}
-                onRefresh={() => runSearch(activeReport.symbol)}
-                refreshing={refreshing}
-                refreshError={refreshError}
-                onExport={handleExport}
-                onPrint={handlePrint}
-                onCompare={() => openCompare(activeReport.symbol)}
-                onOpenEarlier={previous ? () => handleOpenSnapshot(previous) : null}
-              />
-            ) : null}
+              {(savedId || phase === 'ready') && activeReport ? (
+                <Dashboard
+                  report={activeReport}
+                  previous={previous}
+                  saved={saved}
+                  onToggleSave={toggleSave}
+                  onRefresh={() => runSearch(activeReport.symbol)}
+                  refreshing={refreshing}
+                  refreshError={refreshError}
+                  onExport={handleExport}
+                  onPrint={handlePrint}
+                  onCompare={() => openCompare(activeReport.symbol)}
+                  onOpenEarlier={previous ? () => handleOpenSnapshot(previous) : null}
+                />
+              ) : null}
 
-            {phase === 'error' && error ? (
-              <ErrorState
-                message={error.message}
-                timedOut={error.timedOut}
-                onRetry={() => runSearch(lastTicker || query)}
-                onHome={goHome}
-              />
-            ) : null}
-          </>
-        ) : null}
+              {!savedId && phase === 'error' && error ? (
+                <ErrorState
+                  message={error.message}
+                  timedOut={error.timedOut}
+                  onRetry={() => runSearch(lastTicker || query)}
+                  onHome={goHome}
+                />
+              ) : null}
+            </>
+          ) : null}
+        </Suspense>
       </main>
 
       {!showLanding ? (

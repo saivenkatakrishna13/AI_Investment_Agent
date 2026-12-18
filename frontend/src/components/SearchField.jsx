@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { Loader2, Search, X } from 'lucide-react';
+import { ArrowRight, Loader2, Search, X } from 'lucide-react';
 import { searchSymbols } from '../lib/api';
 
 /**
@@ -68,7 +68,7 @@ export default function SearchField({
       setSuggestions([]);
       setState('idle');
       setLive('');
-      if (open) closeList();
+      closeList();
       return undefined;
     }
 
@@ -122,10 +122,18 @@ export default function SearchField({
       }
     }, 260);
 
-    return () => window.clearTimeout(timer);
-  }, [value, closeList, open]);
+    return () => {
+      window.clearTimeout(timer);
+      requestIdRef.current += 1;
+      abortRef.current?.abort();
+    };
+  }, [value, closeList]);
 
-  useEffect(() => () => abortRef.current?.abort(), []);
+  useEffect(() => {
+    if (open && activeIndex >= 0) {
+      document.getElementById(`${listId}-${activeIndex}`)?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [activeIndex, listId, open]);
 
   const handleKeyDown = (event) => {
     if (event.key === 'ArrowDown' && suggestions.length > 0) {
@@ -164,15 +172,17 @@ export default function SearchField({
   const showError = state === 'error';
 
   return (
-    <div className={`relative w-full ${hero ? 'max-w-xl' : 'max-w-md'}`}>
-      <div
-        className={`flex items-center gap-2 rounded-xl border bg-[var(--surface)] transition-colors ${
-          hero ? 'h-14 px-3.5' : 'h-11 px-3'
-        } border-[var(--line-strong)] focus-within:border-[var(--brand)] focus-within:ring-2 focus-within:ring-[var(--brand-soft)]`}
-      >
+    <div
+      className={`search-field ${hero ? 'search-hero' : 'search-compact'}`}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) closeList();
+      }}
+    >
+      <div className="search-bar">
         <Search
           aria-hidden="true"
-          className={`shrink-0 text-[var(--muted)] ${hero ? 'h-[18px] w-[18px]' : 'h-4 w-4'}`}
+          className="shrink-0 text-[var(--muted)]"
+          size={hero ? 21 : 17}
         />
         <input
           ref={inputRef}
@@ -186,12 +196,13 @@ export default function SearchField({
           aria-label={label}
           autoComplete="off"
           spellCheck="false"
-          placeholder={hero ? 'Company or ticker, e.g. Apple' : 'Search another company'}
+          placeholder={hero ? 'Search company or ticker' : 'Search another company'}
           value={value}
           onChange={(event) => {
             lastPickedRef.current = null;
             typedRef.current = event.target.value;
             onValueChange(event.target.value);
+            setSuggestions([]);
             if (open) closeList();
           }}
           onKeyDown={handleKeyDown}
@@ -231,16 +242,15 @@ export default function SearchField({
               inputRef.current?.focus();
               return;
             }
-            closeList();
+            commit();
             lastPickedRef.current = value.trim();
             onSubmit(value.trim());
           }}
-          className={`shrink-0 rounded-lg font-semibold transition-colors ${
-            hero ? 'h-10 px-4 text-sm' : 'h-8 px-3 text-xs'
-          }`}
-          style={{ background: 'var(--brand)', color: 'var(--canvas)' }}
+          className="search-submit"
+          aria-label="Research"
         >
-          Research
+          <span>Research</span>
+          <ArrowRight size={hero ? 18 : 16} aria-hidden="true" />
         </button>
       </div>
 
@@ -252,6 +262,7 @@ export default function SearchField({
         <ul
           id={listId}
           role="listbox"
+          data-lenis-prevent=""
           aria-label="Company matches"
           className="surface absolute left-0 right-0 top-[calc(100%+8px)] z-50 max-h-80 overflow-auto p-1"
         >
@@ -264,7 +275,7 @@ export default function SearchField({
                 role="option"
                 aria-selected={active}
                 onMouseEnter={() => setActiveIndex(index)}
-                onMouseDown={(event) => event.preventDefault()}
+                onPointerDown={(event) => event.preventDefault()}
                 onClick={() => pick(item)}
                 className={`flex cursor-pointer items-center justify-between gap-3 rounded-lg px-2.5 py-2 ${
                   active ? 'bg-[var(--surface-2)]' : ''
