@@ -1,93 +1,76 @@
-import { memo, useLayoutEffect, useRef } from 'react';
-import { gsap } from 'gsap';
-import { globeRenderer } from '../lib/globe';
+import { memo, useLayoutEffect, useRef, useState } from 'react';
+import { MoveHorizontal, Pause, Play, RotateCcw } from 'lucide-react';
+import { globeMotion } from '../lib/globeMotion';
 
-const HOME = { lon: 9, lat: 22 };
+const reduced = '(prefers-reduced-motion: reduce)';
 
-function MarketGlobe({ market, markets }) {
-  const canvas = useRef(null);
-  const camera = useRef({ lon: -29, lat: 13 });
+// Keep a manual pause across searches for the lifetime of the current tab.
+let pauseRequested = false;
+
+function MarketGlobe({ market, markets, onSelect, now }) {
+  const stage = useRef(null);
+  const controls = useRef(null);
+  const [paused, setPaused] = useState(() => pauseRequested || window.matchMedia(reduced).matches || Boolean(navigator.connection?.saveData));
 
   useLayoutEffect(() => {
-    const element = canvas.current;
-    const draw = globeRenderer(element, markets);
-    // GSAP reverts its target on cleanup. Keep the last drawn position so
-    // switching clocks mid-turn starts from the frame already on screen.
-    const view = { ...camera.current };
-    const render = () => {
-      camera.current.lon = view.lon;
-      camera.current.lat = view.lat;
-      draw(view, market);
-    };
-    const resize = () => {
-      const ratio = Math.min(2.5, Math.max(1.5, window.devicePixelRatio));
-      const width = Math.round(element.clientWidth * ratio);
-      if (element.width === width && element.height === Math.round(width * 8 / 9)) return;
-      element.width = width;
-      element.height = Math.round(element.width * 8 / 9);
-      render();
-    };
-    resize();
-    render();
-    const observer = new ResizeObserver(resize);
-    observer.observe(element);
-
-    const target = market || HOME;
-    const media = gsap.matchMedia();
-    media.add({
-      reduced: '(prefers-reduced-motion: reduce)',
-      hover: '(hover: hover) and (pointer: fine)',
-      all: 'all',
-    }, ({ conditions }) => {
-      if (conditions.reduced) {
-        view.lon = target.lon;
-        view.lat = target.lat;
-        render();
-        return;
-      }
-
-      function turn(dx, dy, duration) {
-        const delta = gsap.utils.wrap(-180, 180, target.lon + dx - view.lon);
-        gsap.to(view, {
-          lon: view.lon + delta, lat: target.lat + dy, duration,
-          ease: 'power3.out', overwrite: true, onUpdate: render,
-        });
-      }
-
-      const move = (event) => {
-        const bounds = element.getBoundingClientRect();
-        const x = (event.clientX - bounds.left) / bounds.width - 0.5;
-        const y = (event.clientY - bounds.top) / bounds.height - 0.5;
-        turn(26 * x, -18 * y, 0.65);
-      };
-      const reset = () => turn(0, 0, 1.1);
-      reset();
-      if (conditions.hover && !market) {
-        element.addEventListener('pointermove', move);
-        element.addEventListener('pointerleave', reset);
-      }
-      return () => {
-        gsap.killTweensOf(view);
-        element.removeEventListener('pointermove', move);
-        element.removeEventListener('pointerleave', reset);
-      };
-    });
-
+    const media = window.matchMedia(reduced);
+    const adapt = () => setPaused(pauseRequested || media.matches || Boolean(navigator.connection?.saveData));
+    media.addEventListener('change', adapt);
+    const controller = globeMotion({ stage:stage.current, markets, onSelect, paused:media.matches });
+    controls.current = controller;
     return () => {
-      observer.disconnect();
-      media.revert();
+      media.removeEventListener('change', adapt);
+      controller.dispose();
     };
-  }, [market, markets]);
+  }, [markets, onSelect]);
+
+  useLayoutEffect(() => {
+    controls.current.pause(paused);
+    document.documentElement.classList.toggle('motion-paused', paused);
+  }, [paused]);
+  useLayoutEffect(() => {
+    controls.current.select(market);
+  }, [market]);
+
+  function select(city) {
+    if (city === market) controls.current.reset();
+    else onSelect(city);
+  }
 
   return (
-    <div className="globe-stage" aria-hidden="true">
-      <div className="globe-art">
+    <div className="globe-stage" ref={stage}>
+      <div className="globe-art" tabIndex={0} role="group" aria-label="Interactive market globe"
+        aria-describedby="globe-instructions">
         <div className="globe-halo" />
         <div className="orbit orbit-one" />
         <div className="orbit orbit-two" />
-        <canvas ref={canvas} />
-        {market && <span className="location" key={market.name}>{market.name}</span>}
+        <canvas className="globe-fallback" aria-hidden="true" />
+        <canvas className="globe-webgl" aria-hidden="true" />
+        {markets.map(city => (
+          <button key={city.name} type="button" tabIndex={-1} className="globe-pin"
+            aria-label={'Focus ' + city.exchange} aria-pressed={city === market}
+            onClick={() => select(city)}>
+            <span>{city.exchange}</span>
+            {city === market && <span>{city.name} · {city.clock.format(now)}</span>}
+          </button>
+        ))}
       </div>
+      <div className="globe-tools">
+        <span className="drag-hint"><MoveHorizontal size={15}/> Drag to rotate</span>
+        <button type="button" aria-label={paused ? 'Play animation' : 'Pause animation'}
+          title={paused ? 'Play animation' : 'Pause animation'} onClick={() => {
+            pauseRequested = !paused;
+            setPaused(!paused);
+          }}>
+          {paused ? <Play size={15}/> : <Pause size={15}/>}
+        </button>
+        <button type="button" title="Reset globe" aria-label="Reset globe" onClick={() => controls.current.reset()}>
+          <RotateCcw size={15}/>
+        </button>
+      </div>
+      <span className="sr-only" id="globe-instructions">
+        Use arrow keys to rotate and Home to reset, or choose a market clock. The moving candles are decorative.
+      </span>
     </div>
   );
 }

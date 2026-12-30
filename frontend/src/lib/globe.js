@@ -2,10 +2,11 @@
 // column pairs on a latitude ring, with fewer samples near the poles.
 import land from '../assets/land.json';
 
-const RAD = Math.PI / 180;
-const RADIUS = 245;
+export const RAD = Math.PI / 180;
+export const RADIUS = 215;
+export const TILT = 0.15;
 
-function spherePoint(lat, lon) {
+export function spherePoint(lat, lon) {
   const ring = Math.cos(lat * RAD);
   return [ring * Math.sin(lon * RAD), Math.sin(lat * RAD), ring * Math.cos(lon * RAD)];
 }
@@ -24,8 +25,8 @@ function sampleLand() {
   return dots;
 }
 
-const dots = sampleLand();
-const grid = [];
+export const dots = sampleLand();
+export const grid = [];
 for (let lon = 0; lon < 360; lon += 15) {
   grid.push(Array.from({ length: 91 }, (_, i) => spherePoint(i * 2 - 90, lon)));
 }
@@ -39,12 +40,12 @@ function arc(start, end) {
   return Array.from({ length: 81 }, (_, index) => {
     const t = index / 80;
     const point = start.map((axis, i) => axis * (1 - t) + end[i] * t);
-    const scale = (1 + distance * 0.25 * Math.sin(t * Math.PI)) / Math.hypot(...point);
+    const scale = (1 + distance * 0.195 * Math.sin(t * Math.PI)) / Math.hypot(...point);
     return point.map((axis) => axis * scale);
   });
 }
 
-function projection({ lon, lat }) {
+export function projection({ lon, lat }) {
   const sinLon = Math.sin(lon * RAD);
   const cosLon = Math.cos(lon * RAD);
   const sinLat = Math.sin(lat * RAD);
@@ -93,8 +94,7 @@ function beacon(ctx, x, y, size) {
   ctx.stroke();
 }
 
-export function globeRenderer(canvas, markets) {
-  const ctx = canvas.getContext('2d');
+export function network(markets) {
   const cities = [
     ...markets.map(({ lat, lon }) => spherePoint(lat, lon)),
     spherePoint(-23.55, -46.63), // São Paulo
@@ -110,11 +110,18 @@ export function globeRenderer(canvas, markets) {
     [0, 8], [0, 4], [4, 10], [10, 1], [5, 7], [5, 4], [6, 9], [9, 3],
   ].map(([a, b]) => arc(cities[a], cities[b]));
 
+  return { cities, routes };
+}
+
+// 2D projection for low-data devices and browsers without WebGL.
+export function globeRenderer(canvas, markets) {
+  const ctx = canvas.getContext('2d');
+  const { cities, routes } = network(markets);
   return (view, selected) => {
     const scale = canvas.width / 720;
     ctx.setTransform(scale, 0, 0, scale, canvas.width / 2, canvas.height / 2);
     ctx.clearRect(-360, -320, 720, 640);
-    ctx.rotate(-0.15);
+    ctx.rotate(-TILT);
     const project = projection(view);
 
     const sea = ctx.createRadialGradient(-115, -140, 20, 0, 0, RADIUS);

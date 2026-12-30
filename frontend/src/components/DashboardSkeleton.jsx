@@ -4,6 +4,24 @@ function Bar({ className = '' }) {
   return <div className={`rounded bg-[var(--surface-2)] ${className}`} />;
 }
 
+function ResearchOrbit() {
+  return (
+    <div className="research-orbit">
+      <svg viewBox="-190 -125 380 250" fill="none" aria-hidden="true">
+        {[-24, 24, 90].map((angle, index) => (
+          <g key={angle} transform={'rotate(' + angle + ')'}>
+            <ellipse rx={index === 2 ? 97 : 150} ry="48" stroke="var(--brand-line)" />
+            <ellipse className="orbit-packet" rx={index === 2 ? 97 : 150} ry="48" pathLength="100"
+              stroke="var(--brand)" strokeWidth="3" strokeLinecap="round" strokeDasharray="1 99"
+              style={{ animationDelay: '-' + index * 1.4 + 's' }} />
+          </g>
+        ))}
+      </svg>
+      <span><i className="brand-mark" /></span>
+    </div>
+  );
+}
+
 /** Mirrors the real dashboard: company row, six metrics, wide chart, AI panel, coverage. */
 export default function DashboardSkeleton() {
   return (
@@ -40,7 +58,7 @@ export default function DashboardSkeleton() {
               <Bar className="h-4 w-36" />
               <Bar className="h-7 w-24" />
             </div>
-            <Bar className="mt-4 h-[290px] w-full rounded-lg" />
+            <ResearchOrbit />
           </div>
 
           <div className="space-y-3">

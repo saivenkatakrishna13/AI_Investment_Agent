@@ -6,10 +6,10 @@ import SearchField from './SearchField';
 
 const EXAMPLES = ['AAPL', 'NVDA', 'MSFT'];
 const MARKETS = [
-  { name: 'New York', timeZone: 'America/New_York', lat: 40.71, lon: -74 },
-  { name: 'London', timeZone: 'Europe/London', lat: 51.51, lon: -0.13 },
-  { name: 'Mumbai', timeZone: 'Asia/Kolkata', lat: 19.08, lon: 72.88 },
-  { name: 'Tokyo', timeZone: 'Asia/Tokyo', lat: 35.68, lon: 139.69 },
+  { name: 'New York', exchange: 'NYSE', timeZone: 'America/New_York', lat: 40.71, lon: -74 },
+  { name: 'London', exchange: 'LSE', timeZone: 'Europe/London', lat: 51.51, lon: -0.13 },
+  { name: 'Mumbai', exchange: 'NSE', timeZone: 'Asia/Kolkata', lat: 19.08, lon: 72.88 },
+  { name: 'Tokyo', exchange: 'TSE', timeZone: 'Asia/Tokyo', lat: 35.68, lon: 139.69 },
 ].map((market) => ({
   ...market,
   clock: new Intl.DateTimeFormat('en-GB', {
@@ -17,7 +17,7 @@ const MARKETS = [
   }),
 }));
 
-function MarketClocks({ selected, onSelect }) {
+function useClock() {
   const [now, setNow] = useState(() => new Date());
 
   useEffect(() => {
@@ -31,6 +31,10 @@ function MarketClocks({ selected, onSelect }) {
     return () => window.clearTimeout(timer);
   }, []);
 
+  return now;
+}
+
+function MarketClocks({ selected, onSelect, now }) {
   return (
     <section className="market-clocks" aria-label="Market clocks">
       <h2><Globe2 size={17} aria-hidden="true" /> Market clocks</h2>
@@ -61,6 +65,7 @@ function MarketClocks({ selected, onSelect }) {
 export default function Landing({ query, onValueChange, onSubmit }) {
   const [market, setMarket] = useState(null);
   const hero = useRef(null);
+  const now = useClock();
 
   useLayoutEffect(() => {
     const media = gsap.matchMedia();
@@ -80,6 +85,7 @@ export default function Landing({ query, onValueChange, onSubmit }) {
   return (
     <>
       <div className="hero" ref={hero}>
+        <canvas className="light-stream" aria-hidden="true" />
         <div className="hero-copy">
           <p data-intro className="eyebrow"><Sparkles size={16} aria-hidden="true" /> AI equity research</p>
           <h1>
@@ -107,9 +113,9 @@ export default function Landing({ query, onValueChange, onSubmit }) {
             ))}
           </div>
         </div>
-        <MarketGlobe market={market} markets={MARKETS} />
+        <MarketGlobe market={market} markets={MARKETS} onSelect={setMarket} now={now} />
       </div>
-      <MarketClocks selected={market} onSelect={setMarket} />
+      <MarketClocks selected={market} onSelect={setMarket} now={now} />
     </>
   );
 }
