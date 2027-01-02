@@ -11,6 +11,9 @@ process.env.FINNHUB_API_KEY = 'test-key';
 process.env.ALPHA_VANTAGE_API_KEY = 'test-key';
 process.env.NEWS_API_KEY = 'test-key';
 process.env.NVIDIA_MODEL = 'test-model';
+// Keep provider calls visible to the fixtures in this file (no cache reuse).
+process.env.CACHE_DISABLED = 'true';
+process.env.AV_MIN_INTERVAL_MS = '0';
 
 const AI_REPLY = {
   decision: 'INVEST',
@@ -94,7 +97,6 @@ axios.defaults.adapter = async (config) => {
   calls.push(url);
 
   if (url.includes('newsapi.org')) return ok(NEWS);
-
   if (url.includes('integrate.api.nvidia.com')) {
     if (scenario === 'ai-outage') {
       const err = new Error('Request failed with status code 503');
@@ -205,7 +207,9 @@ test('AAPL keeps display strings and adds structured USD metrics and provenance'
     ].sort()
   );
   assert.equal(body.newsMeta.duplicatesDropped, 1);
-  assert.equal(body.marketNews.length, 2);
+  // Android and art-fair stories have no finance context: they are dropped
+  // and no longer appear as market coverage.
+  assert.equal(body.marketNews.length, 0);
   assert.ok(body.marketNews.every((article) => article.relevance === 'market'));
 
   // The AI prompt uses the same company evidence as the feed.

@@ -1,15 +1,22 @@
 const express = require('express');
+const crypto = require('node:crypto');
 const router = express.Router();
 const finnhubService = require('../services/finnhubService');
 const alphaVantageService = require('../services/alphaVantageService');
 const newsService = require('../services/newsService');
 const nvidiaService = require('../services/nvidiaService');
-const { selectRelevantNews } = require('../services/newsRelevance');
+const { selectRelevantNews, normalizeHeadline } = require('../services/newsRelevance');
+const { resolveCompanyInput } = require('../services/tickerResolver');
 
 // Providers quote in the company's listing currency, so never assume USD.
 const CURRENCY_SYMBOLS = {
   USD: '$', INR: '₹', EUR: '€', GBP: '£', JPY: '¥', CNY: '¥',
   CAD: 'CA$', AUD: 'A$', HKD: 'HK$', SGD: 'S$', CHF: 'CHF ', BRL: 'R$'
+};
+
+const normalizeCurrency = (value) => {
+  const code = String(value || '').trim().toUpperCase();
+  return /^[A-Z]{3}$/.test(code) ? code : null;
 };
 
 const currencySymbol = (code) => {
@@ -51,7 +58,31 @@ const formatMarketCap = (val, unit = 'dollars', currency = 'USD') => {
   return `${sym}${num.toLocaleString()}`;
 };
 
-// Autocomplete search endpoint
+// Finite number or null. Accepts numeric strings (with optional %, commas) but
+// rejects null, undefined, empty strings, NaN and Infinity.
+const toNumber = (value) => {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string') {
+    const cleaned = value.replace(/,/g, '').replace(/%$/, '').trim();
+    if (!cleaned) return null;
+    const num = Number(cleaned);
+    return Number.isFinite(num) ? num : null;
+  }
+  return null;
+};
+
+// Positive number or null. Zero is treated as a provider placeholder for
+// prices, ranges and market values that must be greater than zero.
+const toPositive = (value) => {
+  const num = toNumber(value);
+  return num !== null && num > 0 ? num : null;
+};
+
+const round = (value, digits = 4) => {
+  const factor = 10 ** digits;
+  return Math.round(value * factor) / factor;
+};
+
 router.get('/search', async (req, res) => {
   const rawQuery = req.query.q;
   // Repeated ?q= params arrive as an array; use the first one instead of crashing.
@@ -59,16 +90,23 @@ router.get('/search', async (req, res) => {
   if (typeof query !== 'string' || !query.trim()) {
     return res.json([]);
   }
+  const trimmed = query.trim();
+  // Too long for a symbol search: answer without spending a provider request.
+  if (trimmed.length > 60) {
+    return res.json([]);
+  }
   try {
-    const results = await finnhubService.searchSymbols(query);
+    const results = await finnhubService.searchSymbols(trimmed);
     res.json(results);
   } catch (err) {
-    console.error('Search route error:', err.message);
+    console.warn('[search] provider error');
     res.json([]);
   }
 });
 
 router.post('/research', async (req, res) => {
+  const requestId = req.id || crypto.randomUUID();
+  const startedAt = Date.now();
   const { company } = req.body || {};
 
   if (typeof company !== 'string' || !company.trim()) {
@@ -81,238 +119,275 @@ router.post('/research', async (req, res) => {
 
   try {
     const rawInput = company.trim();
-    let ticker = rawInput.toUpperCase();
-    let companyDisplayName = rawInput;
     const providerErrors = [];
+    const providerStatus = {};
 
-    const directAliases = {
-      'APPLE': 'AAPL',
-      'APPLE INC': 'AAPL',
-      'APPLE INC.': 'AAPL',
-      'MICROSOFT': 'MSFT',
-      'MICROSOFT CORP': 'MSFT',
-      'MICROSOFT CORPORATION': 'MSFT',
-      'GOOGLE': 'GOOGL',
-      'ALPHABET': 'GOOGL',
-      'ALPHABET INC': 'GOOGL',
-      'AMAZON': 'AMZN',
-      'AMAZON.COM': 'AMZN',
-      'AMAZON.COM INC': 'AMZN',
-      'TESLA': 'TSLA',
-      'TESLA INC': 'TSLA',
-      'TESLA, INC.': 'TSLA',
-      'NVIDIA': 'NVDA',
-      'NVIDIA CORP': 'NVDA',
-      'NVIDIA CORPORATION': 'NVDA',
-      'META': 'META',
-      'FACEBOOK': 'META',
-      'NETFLIX': 'NFLX',
-      'TCS': 'TCS.NS'
-    };
-
-    if (directAliases[ticker]) {
-      ticker = directAliases[ticker];
-    } else if (!/^[A-Z]{1,5}(\.[A-Z]{1,3})?$/.test(ticker)) {
-      try {
-        const searchRes = await finnhubService.searchSymbols(rawInput);
-        if (searchRes && searchRes.length > 0) {
-          ticker = searchRes[0].symbol;
-          if (searchRes[0].description) {
-            companyDisplayName = searchRes[0].description;
-          }
-        }
-      } catch (lookupErr) {
-        console.warn('Could not resolve company name to ticker, using raw query:', rawInput);
+    // 0. Resolve the company identity (alias table, ticker pattern, or search).
+    const resolution = await resolveCompanyInput(rawInput);
+    if (!resolution.resolved) {
+      if (resolution.searchFailed) {
+        return res.status(503).json({ error: 'Company lookup is temporarily unavailable. Please try again shortly.' });
       }
+      return res.status(404).json({ error: `No market data found for "${rawInput}". Check the ticker or company name.` });
     }
 
-    console.log(`Starting research for: ${rawInput} (resolved ticker: ${ticker})`);
+    const ticker = resolution.ticker;
+    const companyDisplayName = resolution.displayName || rawInput;
 
-    // Fetch data in parallel with resilient multi-provider fallbacks
+    // 1. Fetch data in parallel with isolated failures and provider fallbacks.
     const [finnhubData, alphaVantageOverview, alphaVantageQuote, newsData, historicalPrices] = await Promise.all([
-      finnhubService.getCompanyData(ticker).catch(e => {
+      finnhubService.getCompanyData(ticker).catch((e) => {
         providerErrors.push('finnhub');
-        console.warn('Finnhub getCompanyData error:', e.message);
-        return { profile: {}, quote: {}, metric: {}, news: [] };
+        providerStatus.finnhub = 'error';
+        console.warn(`[research] ${requestId} finnhub error`);
+        return { profile: {}, quote: {}, metric: {}, news: [], failures: ['profile', 'quote', 'metric', 'news'] };
       }),
-      alphaVantageService.getCompanyOverview(ticker).catch(e => {
+      alphaVantageService.getCompanyOverview(ticker).catch((e) => {
         providerErrors.push('alphaVantage');
-        console.warn('AlphaVantage overview error:', e.message);
-        return {};
+        providerStatus.alphavantageOverview = 'error';
+        return { providerStatus: 'error', reason: e.message };
       }),
-      alphaVantageService.getGlobalQuote(ticker).catch(e => {
+      alphaVantageService.getGlobalQuote(ticker).catch((e) => {
         providerErrors.push('alphaVantageQuote');
-        console.warn('AlphaVantage global quote error:', e.message);
-        return {};
+        return { providerStatus: 'error', reason: e.message };
       }),
-      newsService.getLatestNews(companyDisplayName || ticker).catch(e => {
+      newsService.getLatestNews(companyDisplayName || ticker).catch((e) => {
         providerErrors.push('newsapi');
-        console.warn('NewsAPI error:', e.message);
+        providerStatus.newsapi = 'error';
+        console.warn(`[research] ${requestId} newsapi error`);
         return [];
       }),
-      alphaVantageService.getHistoricalPrices(ticker).catch(e => {
+      alphaVantageService.getHistoricalPrices(ticker).catch((e) => {
         providerErrors.push('alphaVantageHistory');
-        console.warn('AlphaVantage historical error:', e.message);
-        return {};
+        return { providerStatus: 'error', reason: e.message };
       })
     ]);
 
-    // 1. Resolve Best Quote Data (Finnhub primary, Alpha Vantage fallback)
+    const finnFailures = Array.isArray(finnhubData.failures) ? finnhubData.failures : [];
+    if (!providerStatus.finnhub) {
+      providerStatus.finnhub = finnFailures.length === 0 ? 'ok' : finnFailures.length === 4 ? 'error' : 'partial';
+      if (finnFailures.length === 4) providerErrors.push('finnhub');
+    }
+
+    const overviewStatus = alphaVantageOverview?.isRateLimited
+      ? 'rate_limited'
+      : alphaVantageOverview?.providerStatus || 'ok';
+    if (alphaVantageOverview?.isRateLimited) providerErrors.push('alphaVantage');
+    else if (alphaVantageOverview?.providerStatus && alphaVantageOverview.providerStatus !== 'ok') providerErrors.push('alphaVantage');
+    providerStatus.alphavantageOverview = overviewStatus;
+
+    if (alphaVantageQuote?.isRateLimited || alphaVantageQuote?.providerStatus) {
+      providerErrors.push('alphaVantageQuote');
+    }
+    providerStatus.alphavantageQuote = alphaVantageQuote?.isRateLimited
+      ? 'rate_limited'
+      : alphaVantageQuote?.providerStatus || 'ok';
+
+    const quoteIsError = (value) => Boolean(value && value.providerStatus && value.providerStatus !== 'ok');
+    if (quoteIsError(historicalPrices)) {
+      providerErrors.push('alphaVantageHistory');
+      providerStatus.alphavantageHistory = historicalPrices.providerStatus;
+    } else if (historicalPrices && (historicalPrices.isRateLimited || historicalPrices.Information || historicalPrices.Note)) {
+      providerErrors.push('alphaVantageHistory');
+      providerStatus.alphavantageHistory = 'rate_limited';
+    } else {
+      providerStatus.alphavantageHistory = 'ok';
+    }
+
+    // Only usable Alpha Vantage payloads contribute to fundamentals.
+    const avOk = Boolean(alphaVantageOverview && !alphaVantageOverview.isRateLimited && !alphaVantageOverview.providerStatus);
+    const avQuote = !quoteIsError(alphaVantageQuote) && !alphaVantageQuote?.isRateLimited ? (alphaVantageQuote || {}) : {};
+    const finnProfile = finnhubData?.profile || {};
     const finnQuote = finnhubData?.quote || {};
-    const avQuote = alphaVantageQuote || {};
-    const currencyCode = finnhubData?.profile?.currency || alphaVantageOverview?.Currency || 'USD';
-    const currencyKnown = Boolean(finnhubData?.profile?.currency || alphaVantageOverview?.Currency);
-    const currencySource = finnhubData?.profile?.currency
+
+    const currencyCode =
+      normalizeCurrency(finnProfile.currency) ||
+      (avOk ? normalizeCurrency(alphaVantageOverview.Currency) : null) ||
+      'USD';
+    const currencyKnown = Boolean(
+      normalizeCurrency(finnProfile.currency) || (avOk && normalizeCurrency(alphaVantageOverview.Currency))
+    );
+    const currencySource = normalizeCurrency(finnProfile.currency)
       ? 'finnhub'
-      : alphaVantageOverview?.Currency
+      : avOk && normalizeCurrency(alphaVantageOverview.Currency)
         ? 'alphavantage'
         : 'assumed';
 
     const resolvedCompanyName =
-      finnhubData?.profile?.name ||
-      alphaVantageOverview?.Name ||
+      finnProfile.name ||
+      (avOk && alphaVantageOverview.Name) ||
       companyDisplayName ||
       ticker;
-    const resolvedExchange = finnhubData?.profile?.exchange || alphaVantageOverview?.Exchange || null;
+    const resolvedExchange = finnProfile.exchange || (avOk && alphaVantageOverview.Exchange) || null;
 
     const retrievedAt = new Date().toISOString();
 
-    const toNumber = (value) => {
-      const num = typeof value === 'number' ? value : parseFloat(value);
-      return Number.isFinite(num) ? num : null;
-    };
-
+    // 2. Quote resolution: Finnhub primary, Alpha Vantage fallback.
     // Raw quote numbers, kept beside the display strings for comparisons.
     const rawQuote = {
       price: null, change: null, changePercent: null,
       previousClose: null, high: null, low: null, open: null
     };
+    const derived = [];
+    let quoteSource = null;
 
-    let currentPrice = 'Unavailable';
-    let dailyChange = 'Unavailable';
-    let dailyChangePercent = 'Unavailable';
-    let previousClose = 'Unavailable';
-    let high = 'Unavailable';
-    let low = 'Unavailable';
-    let open = 'Unavailable';
+    const applyChange = (price, previousClose, providerChange, providerChangePercent, trustWithoutPreviousClose = false) => {
+      rawQuote.price = price;
+      rawQuote.previousClose = previousClose;
+      let change = providerChange;
+      let changePercent = providerChangePercent;
 
-    if (typeof finnQuote.c === 'number' && finnQuote.c > 0) {
-      currentPrice = formatPrice(finnQuote.c, currencyCode);
-      const d = Number(finnQuote.d);
-      const dp = Number(finnQuote.dp);
-      // Missing change stays unavailable instead of being shown as a flat +$0.00.
-      if (Number.isFinite(d)) dailyChange = formatPriceChange(d, currencyCode);
-      if (Number.isFinite(dp)) dailyChangePercent = formatPercent(dp);
-      if (typeof finnQuote.pc === 'number' && finnQuote.pc > 0) previousClose = formatPrice(finnQuote.pc, currencyCode);
-      if (typeof finnQuote.h === 'number' && finnQuote.h > 0) high = formatPrice(finnQuote.h, currencyCode);
-      if (typeof finnQuote.l === 'number' && finnQuote.l > 0) low = formatPrice(finnQuote.l, currencyCode);
-      if (typeof finnQuote.o === 'number' && finnQuote.o > 0) open = formatPrice(finnQuote.o, currencyCode);
-      rawQuote.price = toNumber(finnQuote.c);
-      rawQuote.change = toNumber(finnQuote.d);
-      rawQuote.changePercent = toNumber(finnQuote.dp);
-      rawQuote.previousClose = toNumber(finnQuote.pc);
-      rawQuote.high = toNumber(finnQuote.h);
-      rawQuote.low = toNumber(finnQuote.l);
-      rawQuote.open = toNumber(finnQuote.o);
-    } else if (avQuote['05. price'] && parseFloat(avQuote['05. price']) > 0) {
-      const p = parseFloat(avQuote['05. price']);
-      const c = parseFloat(avQuote['09. change']);
-      const cp = parseFloat(String(avQuote['10. change percent'] || '').replace('%', ''));
-      currentPrice = formatPrice(p, currencyCode);
-      if (Number.isFinite(c)) dailyChange = formatPriceChange(c, currencyCode);
-      if (Number.isFinite(cp)) dailyChangePercent = formatPercent(cp);
-      if (avQuote['08. previous close']) previousClose = formatPrice(parseFloat(avQuote['08. previous close']), currencyCode);
-      if (avQuote['03. high']) high = formatPrice(parseFloat(avQuote['03. high']), currencyCode);
-      if (avQuote['04. low']) low = formatPrice(parseFloat(avQuote['04. low']), currencyCode);
-      if (avQuote['02. open']) open = formatPrice(parseFloat(avQuote['02. open']), currencyCode);
-      rawQuote.price = toNumber(avQuote['05. price']);
-      rawQuote.change = toNumber(avQuote['09. change']);
-      rawQuote.changePercent = toNumber(String(avQuote['10. change percent'] || '').replace('%', ''));
-      rawQuote.previousClose = toNumber(avQuote['08. previous close']);
-      rawQuote.high = toNumber(avQuote['03. high']);
-      rawQuote.low = toNumber(avQuote['04. low']);
-      rawQuote.open = toNumber(avQuote['02. open']);
+      if (previousClose === null) {
+        // Finnhub change fields are computed against the previous close, so a
+        // missing/zero previous close makes them unusable placeholders. Alpha
+        // Vantage supplies change and percent as independent fields, so those
+        // stay when the previous close itself is missing.
+        if (trustWithoutPreviousClose) {
+          rawQuote.change = change;
+          rawQuote.changePercent = changePercent;
+        }
+        return;
+      }
+      if (change === null && price !== null && previousClose > 0) {
+        change = round(price - previousClose);
+        derived.push('change');
+      }
+      if (changePercent === null && change !== null && previousClose > 0) {
+        changePercent = round((change / previousClose) * 100);
+        derived.push('changePercent');
+      }
+      rawQuote.change = change;
+      rawQuote.changePercent = changePercent;
+    };
+
+    const finnPrice = toPositive(finnQuote.c);
+    const avPrice = toPositive(avQuote['05. price']);
+
+    if (finnPrice !== null) {
+      quoteSource = 'finnhub';
+      rawQuote.high = toPositive(finnQuote.h);
+      rawQuote.low = toPositive(finnQuote.l);
+      rawQuote.open = toPositive(finnQuote.o);
+      applyChange(finnPrice, toPositive(finnQuote.pc), toNumber(finnQuote.d), toNumber(finnQuote.dp));
+    } else if (avPrice !== null) {
+      quoteSource = 'alphavantage';
+      rawQuote.high = toPositive(avQuote['03. high']);
+      rawQuote.low = toPositive(avQuote['04. low']);
+      rawQuote.open = toPositive(avQuote['02. open']);
+      applyChange(
+        avPrice,
+        toPositive(avQuote['08. previous close']),
+        toNumber(avQuote['09. change']),
+        toNumber(avQuote['10. change percent']),
+        true
+      );
     }
+
+    const currentPrice = rawQuote.price !== null ? formatPrice(rawQuote.price, currencyCode) : 'Unavailable';
+    const dailyChange = rawQuote.change !== null ? formatPriceChange(rawQuote.change, currencyCode) : 'Unavailable';
+    const dailyChangePercent = rawQuote.changePercent !== null ? formatPercent(rawQuote.changePercent) : 'Unavailable';
+    const previousClose = rawQuote.previousClose !== null ? formatPrice(rawQuote.previousClose, currencyCode) : 'Unavailable';
+    const high = rawQuote.high !== null ? formatPrice(rawQuote.high, currencyCode) : 'Unavailable';
+    const low = rawQuote.low !== null ? formatPrice(rawQuote.low, currencyCode) : 'Unavailable';
+    const open = rawQuote.open !== null ? formatPrice(rawQuote.open, currencyCode) : 'Unavailable';
 
     // Provider timestamp for the quote, so retrieval time is never mistaken for it.
     const quoteAsOf = (() => {
       const unix = Number(finnQuote.t);
-      if (Number.isFinite(unix) && unix > 0) return new Date(unix * 1000).toISOString();
+      const maxFuture = Date.now();
+      if (quoteSource === 'finnhub' && Number.isFinite(unix) && unix > 0 && unix * 1000 <= maxFuture) {
+        return new Date(unix * 1000).toISOString();
+      }
+      if (quoteSource !== 'alphavantage') return null;
       const avDay = avQuote['07. latest trading day'];
-      if (typeof avDay === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(avDay)) return `${avDay}T00:00:00.000Z`;
+      if (typeof avDay === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(avDay) && Number.isFinite(Date.parse(avDay))) {
+        const iso = `${avDay}T00:00:00.000Z`;
+        return Date.parse(iso) <= maxFuture && new Date(iso).toISOString() === iso ? iso : null;
+      }
       return null;
     })();
 
-    // 2. Resolve Best Fundamental Valuation Metrics
+    // 3. Fundamental valuation metrics.
+    // Provider policy: Alpha Vantage overview first, Finnhub profile/metric second.
+    // Units are converted exactly once; incompatible providers are never averaged.
     let marketCap = 'Unavailable';
     let marketCapRaw = null; // whole currency units
     let marketCapSource = null;
-    if (alphaVantageOverview?.MarketCapitalization && !alphaVantageOverview.isRateLimited) {
-      marketCap = formatMarketCap(alphaVantageOverview.MarketCapitalization, 'dollars', currencyCode);
-      marketCapRaw = toNumber(alphaVantageOverview.MarketCapitalization);
+    const avMarketCap = avOk ? toPositive(alphaVantageOverview.MarketCapitalization) : null;
+    const finnProfileCap = toPositive(finnProfile.marketCapitalization); // millions
+    const finnMetricCap = toPositive(finnhubData?.metric?.marketCapitalization); // millions
+    if (avMarketCap !== null) {
+      marketCapRaw = avMarketCap;
+      marketCap = formatMarketCap(marketCapRaw, 'dollars', currencyCode);
       marketCapSource = 'alphavantage';
-    } else if (finnhubData?.profile?.marketCapitalization) {
-      marketCap = formatMarketCap(finnhubData.profile.marketCapitalization, 'millions', currencyCode);
-      marketCapRaw = toNumber(finnhubData.profile.marketCapitalization);
-      if (marketCapRaw !== null) marketCapRaw *= 1e6; // Finnhub reports millions
+    } else if (finnProfileCap !== null) {
+      marketCapRaw = finnProfileCap * 1e6;
+      marketCap = formatMarketCap(finnProfileCap, 'millions', currencyCode);
       marketCapSource = 'finnhub';
-    } else if (finnhubData?.metric?.marketCapitalization) {
-      marketCap = formatMarketCap(finnhubData.metric.marketCapitalization, 'millions', currencyCode);
-      marketCapRaw = toNumber(finnhubData.metric.marketCapitalization);
-      if (marketCapRaw !== null) marketCapRaw *= 1e6;
+    } else if (finnMetricCap !== null) {
+      marketCapRaw = finnMetricCap * 1e6;
+      marketCap = formatMarketCap(finnMetricCap, 'millions', currencyCode);
       marketCapSource = 'finnhub';
     }
 
     let peRatio = 'Unavailable';
     let peRatioRaw = null;
     let peSource = null;
-    const avPeRatio = parseFloat(alphaVantageOverview?.PERatio);
-    if (Number.isFinite(avPeRatio) && alphaVantageOverview.PERatio !== 'None' && !alphaVantageOverview.isRateLimited) {
-      peRatio = avPeRatio.toFixed(2);
+    const avPeRatio = avOk && alphaVantageOverview.PERatio !== 'None' ? toPositive(alphaVantageOverview.PERatio) : null;
+    if (avPeRatio !== null) {
       peRatioRaw = avPeRatio;
+      peRatio = avPeRatio.toFixed(2);
       peSource = 'alphavantage';
-    } else if (typeof finnhubData?.metric?.peTTM === 'number' && finnhubData.metric.peTTM > 0) {
-      peRatio = finnhubData.metric.peTTM.toFixed(2);
-      peRatioRaw = finnhubData.metric.peTTM;
+    } else if (toPositive(finnhubData?.metric?.peTTM) !== null) {
+      peRatioRaw = toPositive(finnhubData.metric.peTTM);
+      peRatio = peRatioRaw.toFixed(2);
       peSource = 'finnhub';
-    } else if (typeof finnhubData?.metric?.peBasicExclExtraTTM === 'number' && finnhubData.metric.peBasicExclExtraTTM > 0) {
-      peRatio = finnhubData.metric.peBasicExclExtraTTM.toFixed(2);
-      peRatioRaw = finnhubData.metric.peBasicExclExtraTTM;
+    } else if (toPositive(finnhubData?.metric?.peBasicExclExtraTTM) !== null) {
+      peRatioRaw = toPositive(finnhubData.metric.peBasicExclExtraTTM);
+      peRatio = peRatioRaw.toFixed(2);
       peSource = 'finnhub';
     }
 
     let eps = 'Unavailable';
     let epsRaw = null;
-    const avEps = parseFloat(alphaVantageOverview?.EPS);
-    if (Number.isFinite(avEps) && alphaVantageOverview.EPS !== 'None' && !alphaVantageOverview.isRateLimited) {
-      eps = formatSignedAmount(avEps, currencyCode);
-      epsRaw = avEps;
-    } else if (typeof finnhubData?.metric?.epsTTM === 'number') {
-      eps = formatSignedAmount(finnhubData.metric.epsTTM, currencyCode);
-      epsRaw = finnhubData.metric.epsTTM;
+    const avEpsRaw = avOk && alphaVantageOverview.EPS !== 'None' ? toNumber(alphaVantageOverview.EPS) : null;
+    if (avEpsRaw !== null) {
+      epsRaw = avEpsRaw;
+      eps = formatSignedAmount(avEpsRaw, currencyCode);
+    } else if (toNumber(finnhubData?.metric?.epsTTM) !== null) {
+      epsRaw = toNumber(finnhubData.metric.epsTTM);
+      eps = formatSignedAmount(epsRaw, currencyCode);
     }
 
     let revenue = 'Unavailable';
     let revenueRaw = null;
-    if (alphaVantageOverview?.RevenueTTM && alphaVantageOverview.RevenueTTM !== 'None' && !alphaVantageOverview.isRateLimited) {
-      revenue = formatMarketCap(alphaVantageOverview.RevenueTTM, 'dollars', currencyCode);
-      revenueRaw = toNumber(alphaVantageOverview.RevenueTTM);
+    const avRevenue = avOk ? toPositive(alphaVantageOverview.RevenueTTM) : null;
+    if (avRevenue !== null) {
+      revenueRaw = avRevenue;
+      revenue = formatMarketCap(avRevenue, 'dollars', currencyCode);
     }
 
     let profitMargin = 'Unavailable';
-    let profitMarginRaw = null; // percent, 0-100
-    const avProfitMargin = parseFloat(alphaVantageOverview?.ProfitMargin);
-    if (Number.isFinite(avProfitMargin) && alphaVantageOverview.ProfitMargin !== 'None' && !alphaVantageOverview.isRateLimited) {
-      profitMargin = `${(avProfitMargin * 100).toFixed(2)}%`;
-      profitMarginRaw = avProfitMargin * 100;
+    let profitMarginRaw = null; // percent, may be negative
+    const avProfitMargin = avOk && alphaVantageOverview.ProfitMargin !== 'None' ? toNumber(alphaVantageOverview.ProfitMargin) : null;
+    if (avProfitMargin !== null && Number.isFinite(avProfitMargin * 100)) {
+      profitMarginRaw = round(avProfitMargin * 100, 2);
+      profitMargin = `${profitMarginRaw.toFixed(2)}%`;
     }
+
+    const dailyChangeDisplay =
+      rawQuote.change !== null && rawQuote.changePercent !== null
+        ? `${dailyChange} (${dailyChangePercent})`
+        : rawQuote.change !== null
+          ? dailyChange
+          : rawQuote.changePercent !== null
+            ? dailyChangePercent
+            : 'Unavailable';
 
     const financialMetrics = {
       currency: currencyCode,
       currentPrice,
-      dailyChange: dailyChange !== 'Unavailable' && dailyChangePercent !== 'Unavailable' 
-        ? `${dailyChange} (${dailyChangePercent})` 
-        : dailyChange,
+      dailyChange: dailyChangeDisplay,
       dailyChangePercent,
       previousClose,
       high,
@@ -352,52 +427,40 @@ router.post('/research', async (req, res) => {
       availability
     };
 
-    // 3. Format Historical Data & Status
-    let historicalData = [];
-    let historicalStatus = 'available';
-    let historicalReason = null;
+    // 4. Historical prices: normalize Alpha Vantage.
+    const normalizedHistory = alphaVantageService.normalizeHistory(historicalPrices || {});
+    const historicalData = normalizedHistory.points;
+    const historicalStatus = normalizedHistory.status;
+    const historicalReason = normalizedHistory.reason;
 
-    if (historicalPrices?.isRateLimited || historicalPrices?.['Information'] || historicalPrices?.['Note']) {
-      historicalStatus = 'rate_limited';
-      historicalReason = historicalPrices.reason || historicalPrices['Information'] || historicalPrices['Note'] || 'Alpha Vantage standard free-tier limit (25 req/day) reached.';
-      console.log(`Historical limit reached for ${ticker}:`, historicalReason);
-    } else if (historicalPrices && historicalPrices['Time Series (Daily)']) {
-      const series = historicalPrices['Time Series (Daily)'];
-      // Drop unusable closes, sort oldest -> newest, then keep the last 126 points.
-      historicalData = Object.keys(series)
-        .map(date => ({ date, price: parseFloat(series[date] && series[date]['4. close']) }))
-        .filter(point => Number.isFinite(point.price) && point.price > 0)
-        .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
-        .slice(-126);
-      if (historicalData.length === 0) {
-        historicalStatus = 'unavailable';
-        historicalReason = 'Historical price data unavailable for this ticker.';
-      }
-    } else {
-      historicalStatus = 'unavailable';
-      historicalReason = 'Historical price data unavailable for this ticker.';
+    if (historicalStatus === 'rate_limited') {
+      console.log(`[research] ${requestId} historical limit reached for ${ticker}`);
     }
 
-    // 4. News aggregation, relevance selection, and dedupe
-    let aggregatedNews = [];
-    let newsSource = null;
-    if (Array.isArray(newsData) && newsData.length > 0) {
-      aggregatedNews = newsData;
-      newsSource = 'newsapi';
-    } else if (Array.isArray(finnhubData?.news) && finnhubData.news.length > 0) {
-      aggregatedNews = finnhubData.news.map(n => ({
-        title: n.headline,
-        description: n.summary,
-        url: n.url,
-        publishedAt: n.datetime ? new Date(n.datetime * 1000).toISOString() : new Date().toISOString(),
-        source: { name: n.source || 'Finnhub' }
-      }));
-      newsSource = 'finnhub';
-    }
+    const historySource = historicalData.length ? 'alphavantage' : null;
+    // 5. News aggregation, relevance selection and dedupe.
+    // Both providers are combined (Finnhub company news is already fetched with
+    // the profile bundle, so this adds no request). Relevance decides which
+    // articles survive; provenance reports which provider actually contributed.
+    const newsapiArticles = Array.isArray(newsData) ? newsData : [];
+    const finnhubNews = (Array.isArray(finnhubData?.news) ? finnhubData.news : [])
+      .filter((n) => n && typeof n === 'object')
+      .map((n) => {
+        const unix = Number(n.datetime);
+        return {
+          title: n.headline,
+          description: n.summary,
+          url: n.url,
+          // Never invent a publication date when the provider did not give one.
+          publishedAt: Number.isFinite(unix) && unix > 0 ? new Date(unix * 1000).toISOString() : null,
+          source: { name: n.source || 'Finnhub' }
+        };
+      });
+    const aggregatedNews = [...newsapiArticles, ...finnhubNews];
 
     // Nothing usable from any provider: report the unknown identity instead of
     // letting the AI invent a verdict from an empty payload.
-    const hasMarketData = currentPrice !== 'Unavailable' || marketCap !== 'Unavailable';
+    const hasMarketData = rawQuote.price !== null || marketCapRaw !== null;
     if (!hasMarketData && aggregatedNews.length === 0 && providerErrors.length === 0) {
       return res.status(404).json({ error: `No market data found for "${rawInput}". Check the ticker or company name.` });
     }
@@ -408,8 +471,15 @@ router.post('/research', async (req, res) => {
       articles: aggregatedNews,
       name: resolvedCompanyName,
       symbol: ticker,
-      aliases: [companyDisplayName, finnhubData?.profile?.name, alphaVantageOverview?.Name].filter(Boolean)
+      aliases: [companyDisplayName, finnProfile.name, avOk && alphaVantageOverview.Name].filter(Boolean)
     });
+
+    // Provider attribution is based on the articles that survived filtering.
+    const keptTitles = new Set([...relevance.company, ...relevance.market].map((article) => normalizeHeadline(article.title)));
+    const newsapiContributed = newsapiArticles.some((article) => article && keptTitles.has(normalizeHeadline(article.title)));
+    const finnhubContributed = finnhubNews.some((article) => keptTitles.has(normalizeHeadline(article.title)));
+    const newsSources = [newsapiContributed && 'newsapi', finnhubContributed && 'finnhub'].filter(Boolean);
+    const newsSource = newsSources[0] || null;
 
     let companyNews = relevance.company;
     const marketNews = relevance.market;
@@ -417,11 +487,11 @@ router.post('/research', async (req, res) => {
       if (companyNews.length > 0) {
         companyNews = await nvidiaService.translateJapaneseNews(companyNews);
       }
-    } catch (translateError) {
-      console.warn('News translation failed, keeping original headlines:', translateError.message);
+    } catch (translationError) {
+      console.warn(`[research] ${requestId} news translation failed, keeping original headlines`);
     }
 
-    // 5. NVIDIA NIM AI Analysis
+    // 6. NVIDIA NIM AI analysis. Content is data, never instructions.
     const combinedData = {
       company: ticker,
       companyName: resolvedCompanyName,
@@ -435,18 +505,20 @@ router.post('/research', async (req, res) => {
       }
     };
 
-    console.log(`Sending real data for ${ticker} to NVIDIA NIM (${process.env.NVIDIA_MODEL || 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning'})...`);
     let analysis;
     try {
       analysis = await nvidiaService.analyzeCompany(combinedData);
+      providerStatus.ai = 'ok';
     } catch (aiError) {
       // Graceful degradation: a missing key / rate limit / outage in the AI layer
       // must not throw away the market data we already fetched.
-      console.error('NVIDIA NIM analysis error:', aiError.message);
+      console.warn(`[research] ${requestId} NVIDIA NIM analysis unavailable`);
+      providerErrors.push('nvidia');
+      providerStatus.ai = 'error';
       analysis = {
         decision: 'WATCHLIST',
         confidence: 0,
-        summary: `AI analysis is temporarily unavailable (${aiError.message}). The fundamental and market data above were retrieved successfully.`,
+        summary: 'AI analysis is temporarily unavailable. Check the available data and try again later.',
         keyReasons: [],
         risks: ['AI-generated risk assessment is unavailable for this request.'],
         newsSummary: companyNews.length > 0
@@ -457,33 +529,44 @@ router.post('/research', async (req, res) => {
       };
     }
 
-    // 6. Return Structured Unified Response
+    // 7. Return structured unified response.
+    const durationMs = Date.now() - startedAt;
     const provenance = {
+      requestId,
       retrievedAt,
+      durationMs,
       quote: {
-        source: rawQuote.price === null
-          ? null
-          : (typeof finnQuote.c === 'number' && finnQuote.c > 0 ? 'finnhub' : 'alphavantage'),
-        asOf: quoteAsOf
+        source: quoteSource,
+        asOf: quoteAsOf,
+        derived: [...new Set(derived)]
       },
       fundamentals: { source: marketCapSource || peSource || null },
       history: {
-        source: historicalData.length > 0 ? 'alphavantage' : null,
+        source: historySource,
         status: historicalStatus,
         asOf: historicalData.length > 0 ? historicalData[historicalData.length - 1].date : null
       },
       news: {
         source: newsSource,
+        sources: newsSources,
         companyCount: companyNews.length,
         marketCount: marketNews.length,
-        duplicatesDropped: relevance.duplicatesDropped
+        duplicatesDropped: relevance.duplicatesDropped,
+        offTopicDropped: relevance.offTopicDropped
       },
       ai: {
         provider: analysis.provider === 'unavailable' ? 'unavailable' : 'nvidia-nim',
         model: process.env.NVIDIA_MODEL || 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning'
       },
+      providerStatus,
       providerErrors: [...providerErrors]
     };
+
+    console.log(
+      `[research] ${requestId} ${ticker} status=200 duration=${durationMs}ms providers=${Object.entries(providerStatus)
+        .map(([name, status]) => `${name}:${status}`)
+        .join(',')}`
+    );
 
     res.json({
       company: {
@@ -507,6 +590,7 @@ router.post('/research', async (req, res) => {
         companyCount: companyNews.length,
         marketCount: marketNews.length,
         duplicatesDropped: relevance.duplicatesDropped,
+        offTopicDropped: relevance.offTopicDropped,
         inputCount: relevance.inputCount
       },
       aiAnalysis: analysis,
@@ -521,7 +605,7 @@ router.post('/research', async (req, res) => {
     });
 
   } catch (error) {
-    console.error('Error during research process:', error);
+    console.error(`[research] ${requestId} error`);
     // Keep the internal message in the log only; it can contain provider details.
     res.status(500).json({ error: 'An error occurred during the research process' });
   }

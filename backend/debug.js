@@ -1,36 +1,29 @@
+// Manual local diagnostic. Keep payloads, URLs and credentials out of logs.
 const dotenv = require('dotenv');
-dotenv.config();
+const finnhub = require('./services/finnhubService');
+const alpha = require('./services/alphaVantageService');
+const news = require('./services/newsService');
 
-const finnhubService = require('./services/finnhubService');
-const alphaVantageService = require('./services/alphaVantageService');
-const newsService = require('./services/newsService');
-
-async function debug() {
-  const symbol = 'TCS.BSE'; // test with TCS.BSE
-  
-  console.log('Testing Finnhub for', symbol);
-  try {
-    const finn = await finnhubService.getCompanyData(symbol);
-    console.log('Finnhub Data:', JSON.stringify(finn).substring(0, 200));
-  } catch (e) {
-    console.error('Finnhub Error:', e.message);
-  }
-
-  console.log('\nTesting Alpha Vantage for', symbol);
-  try {
-    const alpha = await alphaVantageService.getCompanyOverview(symbol);
-    console.log('Alpha Vantage Data:', JSON.stringify(alpha).substring(0, 200));
-  } catch (e) {
-    console.error('Alpha Vantage Error:', e.message);
-  }
-
-  console.log('\nTesting NewsAPI for', symbol);
-  try {
-    const news = await newsService.getLatestNews(symbol);
-    console.log('NewsAPI Data count:', news.length);
-  } catch (e) {
-    console.error('NewsAPI Error:', e.message);
+async function debug(symbol) {
+  for (const [name, check] of [
+    ['Finnhub', async () => (await finnhub.getCompanyData(symbol)).failures.length === 0],
+    ['Alpha Vantage overview', async () => Boolean((await alpha.getCompanyOverview(symbol)).Symbol)],
+    ['NewsAPI', async () => Array.isArray(await news.getLatestNews(symbol))]
+  ]) {
+    try {
+      console.log(name, await check() ? 'ok' : 'incomplete');
+    } catch {
+      console.warn(name, 'unavailable');
+    }
   }
 }
 
-debug();
+if (require.main === module) {
+  dotenv.config({ quiet: true });
+  if (process.env.NODE_ENV === 'production' || process.argv[2] !== '--live') {
+    console.warn('For local diagnostics only. Use --live to allow provider requests.');
+    process.exitCode = 1;
+  } else {
+    debug('TCS.BSE');
+  }
+}

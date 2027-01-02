@@ -30,7 +30,11 @@ test('keeps company coverage and separates unrelated market stories', () => {
   assert.equal(result.company.length, 1);
   assert.equal(result.company[0].title, 'Apple services revenue tops expectations');
   assert.equal(result.company[0].relevance, 'company');
-  assert.equal(result.market.length, 3);
+  // Broader coverage now requires a finance/market signal; gadget and art
+  // stories are dropped instead of filling the market news section.
+  assert.equal(result.market.length, 1);
+  assert.equal(result.market[0].title, 'AAPL shares rise after upgrade');
+  assert.equal(result.offTopicDropped, 2);
 });
 
 test('a bare ticker is weak evidence and does not qualify on its own', () => {
@@ -40,7 +44,9 @@ test('a bare ticker is weak evidence and does not qualify on its own', () => {
     articles: [article('TCS launches a new phone', 'https://a.example.com/tcs')]
   });
   assert.equal(result.company.length, 0);
-  assert.equal(result.market.length, 1);
+  // No finance signal either, so the story is dropped rather than shown as market news.
+  assert.equal(result.market.length, 0);
+  assert.equal(result.offTopicDropped, 1);
 });
 
 test('deduplicates by normalized URL and by headline', () => {

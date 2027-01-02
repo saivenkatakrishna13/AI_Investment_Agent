@@ -1,6 +1,7 @@
 const express = require('express');
 const cors = require('cors');
 const dotenv = require('dotenv');
+const { randomUUID } = require('node:crypto');
 
 // Load environment variables
 dotenv.config();
@@ -44,6 +45,21 @@ const allowedOrigins = [...new Set([...configuredOrigins, ...devOrigins])];
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
 
+// Request identifier and concise access log. The query string is never logged
+// (search input stays private) and health checks are skipped to keep logs small.
+app.use((req, res, next) => {
+  req.id = randomUUID();
+  res.setHeader('X-Request-Id', req.id);
+  const started = process.hrtime.bigint();
+  res.on('finish', () => {
+    const path = String(req.originalUrl || req.url || '').split('?')[0];
+    if (path === '/health') return;
+    const ms = Number(process.hrtime.bigint() - started) / 1e6;
+    console.log(`[req] ${req.id} ${req.method} ${path} ${res.statusCode} ${ms.toFixed(0)}ms`);
+  });
+  next();
+});
+
 app.use(
   cors({
     origin(origin, callback) {
@@ -84,9 +100,10 @@ app.use((err, req, res, next) => {
   if (res.headersSent) return next(err);
   const status = err.type === 'entity.parse.failed' ? 400 : err.status || 500;
   if (status >= 500) {
-    console.error('Unhandled server error:', err);
+    // Exception messages may contain provider URLs or credentials.
+    console.error(`[error] ${req.id || '-'} status=${status}`);
   } else {
-    console.warn(`Bad request (${status}) on ${req.method} ${req.originalUrl}: ${err.message}`);
+    console.warn(`Bad request (${status}) on ${req.method} ${req.path}`);
   }
   let message = 'Internal server error';
   if (status === 400) message = 'Invalid request body';
